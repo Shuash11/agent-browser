@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command as ProcessCommand, Stdio};
 use std::sync::{Arc, Mutex};
 
 use tao::dpi::LogicalSize as TaoLogicalSize;
@@ -506,6 +507,41 @@ try { window.addEventListener('scroll', function () {
 }, true); } catch (e) {}
 })();"#;
 
+/// Start the independent Visual Observer when the app starts. It is a child
+/// process only for lifecycle management; it never receives MCP or GUI state.
+fn spawn_observer(root: &Path) -> Option<Child> {
+    if std::env::var_os("AGENT_BROWSER_NO_OBSERVER").is_some() {
+        return None;
+    }
+    let candidates = [
+        root.join("visual-observer").join("run_observer.py"),
+        root.parent()?.join("visual-observer").join("run_observer.py"),
+    ];
+    let script = candidates.into_iter().find(|p| p.is_file())?;
+    let data_dir = script.parent()?.join("data");
+    ProcessCommand::new("python")
+        .args([
+            script.to_string_lossy().as_ref(),
+            "--data-dir",
+            data_dir.to_string_lossy().as_ref(),
+            "--auto-grant",
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()
+}
+
+fn stop_observer(child: &Arc<Mutex<Option<Child>>>) {
+    if let Ok(mut guard) = child.lock() {
+        if let Some(process) = guard.as_mut() {
+            let _ = process.kill();
+            let _ = process.wait();
+        }
+        *guard = None;
+    }
+}
+
 fn terminal_command() -> (String, Vec<String>) {
     // Open a plain shell in the app directory. The user decides when and where
     // to run `opencode` (e.g. after `cd` into the project they want to work on).
@@ -790,12 +826,15 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
     let mut win_w = WINDOW_W;
     let mut win_h = WINDOW_H;
 
+    let observer_child = Arc::new(Mutex::new(spawn_observer(&root)));
+
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
             tao::event::Event::WindowEvent {
                 event: tao::event::WindowEvent::CloseRequested, ..
             } => {
+                stop_observer(&observer_child);
                 session.terminate();
                 *control_flow = ControlFlow::Exit;
                 return;
@@ -1684,6 +1723,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 crate::ipc::UserEvent::WindowAction { action } => {
                     if action == "close" {
+                        stop_observer(&observer_child);
                         session.terminate();
                         *control_flow = ControlFlow::Exit;
                     } else {
