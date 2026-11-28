@@ -70,7 +70,7 @@ const MIN_WINDOW_W: u32 = 1100;
 const MIN_WINDOW_H: u32 = 680;
 const TERMINAL_W: i32 = 500;
 const DIVIDER_W: i32 = 8;
-const TAB_W: i32 = 140;
+const TAB_H: i32 = 40;
 const MIN_TERM: i32 = 240;
 const TOOLBAR_H: i32 = 44;
 
@@ -220,10 +220,9 @@ fn harness_chrome_rects(
     let mut rects = vec![
         // window header (traffic lights, Updates, + Model, Dock)
         crate::protocol::Viewport { x: ox, y: oy, width: ph(win_w), height: ph(36) },
-        // tab strip
+        // tab strip (now a horizontal bar across the top of the page area)
         crate::protocol::Viewport {
-            x: ox + ph(win_w - TAB_W), y: oy,
-            width: ph(TAB_W), height: ph(win_h),
+            x: ox, y: oy, width: ph(win_w), height: ph(TAB_H),
         },
     ];
     if dock == "left" {
@@ -239,11 +238,11 @@ fn harness_chrome_rects(
     } else {
         rects.push(crate::protocol::Viewport {
             x: ox, y: oy + ph(win_h - term_size),
-            width: ph(win_w - TAB_W), height: ph(term_size),
+            width: ph(win_w), height: ph(term_size),
         });
         if model_size > 0 {
             rects.push(crate::protocol::Viewport {
-                x: ox + ph(win_w - TAB_W - model_size), y: oy + ph(win_h - term_size),
+                x: ox + ph(win_w - model_size), y: oy + ph(win_h - term_size),
                 width: ph(model_size), height: ph(term_size),
             });
         }
@@ -295,7 +294,7 @@ fn build_tab(
         .with_new_window_req_handler(|_url, _features| wry::NewWindowResponse::Allow)
         .with_initialization_script(SHADOW_TRACK_JS)
         .with_bounds(rect(TERMINAL_W + DIVIDER_W, TOOLBAR_H,
-            WINDOW_W - TERMINAL_W - DIVIDER_W - TAB_W, WINDOW_H - TOOLBAR_H))
+                WINDOW_W - TERMINAL_W - DIVIDER_W, WINDOW_H - TAB_H - TOOLBAR_H))
         .with_custom_protocol("abterm".into(), move |_id, request| {
             serve_abterm(&tab_assets, &request)
         })
@@ -404,12 +403,11 @@ fn layout_bounds(
     origin: tao::dpi::PhysicalPosition<i32>,
     scale: f64,
 ) -> crate::protocol::Viewport {
-    tab_strip.set_bounds(rect(w - TAB_W, 0, TAB_W, h)).ok();
     if dock == "left" {
-        let max_term = (w * 32 / 100).max(MIN_TERM).min(w - TAB_W - 360);
+        let max_term = (w * 32 / 100).max(MIN_TERM).min(w - 360);
         let ts = term_size.min(max_term).max(MIN_TERM);
         let area_x = ts + DIVIDER_W;
-        let area_w = w - area_x - TAB_W;
+        let area_w = w - area_x;
         let mh = if model_size <= 0 { 0 } else { model_size.clamp(120, (h - 240).max(120)) };
         let gap = if mh > 0 { DIVIDER_W } else { 0 };
         terminal.set_bounds(rect(0, 0, ts, h - mh - gap)).ok();
@@ -420,19 +418,22 @@ fn layout_bounds(
             model_panel.set_bounds(rect(0, h - mh, ts, mh)).ok();
         }
         divider.set_bounds(rect(ts, 0, DIVIDER_W, h)).ok();
-        toolbar.set_bounds(rect(area_x, 0, area_w, TOOLBAR_H)).ok();
-        for tab in tabs { tab.set_bounds(rect(area_x, TOOLBAR_H, area_w, h - TOOLBAR_H)).ok(); }
+        tab_strip.set_bounds(rect(area_x, 0, area_w, TAB_H)).ok();
+        toolbar.set_bounds(rect(area_x, TAB_H, area_w, TOOLBAR_H)).ok();
+        for tab in tabs {
+            tab.set_bounds(rect(area_x, TAB_H + TOOLBAR_H, area_w, h - TAB_H - TOOLBAR_H)).ok();
+        }
         crate::protocol::Viewport {
             x: origin.x + (area_x as f64 * scale) as i32,
-            y: origin.y + (TOOLBAR_H as f64 * scale) as i32,
+            y: origin.y + ((TAB_H + TOOLBAR_H) as f64 * scale) as i32,
             width: (area_w as f64 * scale) as i32,
-            height: ((h - TOOLBAR_H) as f64 * scale) as i32,
+            height: ((h - TAB_H - TOOLBAR_H) as f64 * scale) as i32,
         }
     } else {
         let max_term = (h * 40 / 100).max(180).min(h - 300);
         let ts = term_size.min(max_term).max(180);
-        let area_h = h - ts - DIVIDER_W - TOOLBAR_H;
-        let bottom_w = w - TAB_W;
+        let area_h = h - ts - DIVIDER_W - TAB_H - TOOLBAR_H;
+        let bottom_w = w;
         let mw = if model_size <= 0 { 0 } else { model_size.clamp(260, (bottom_w - 420).max(260)) };
         let gap = if mw > 0 { DIVIDER_W } else { 0 };
         terminal.set_bounds(rect(0, h - ts, bottom_w - mw - gap, ts)).ok();
@@ -443,12 +444,13 @@ fn layout_bounds(
             model_panel.set_bounds(rect(bottom_w - mw, h - ts, mw, ts)).ok();
         }
         divider.set_bounds(rect(0, h - ts - DIVIDER_W, bottom_w, DIVIDER_W)).ok();
-        toolbar.set_bounds(rect(0, 0, bottom_w, TOOLBAR_H)).ok();
-        for tab in tabs { tab.set_bounds(rect(0, TOOLBAR_H, w - TAB_W, area_h)).ok(); }
+        tab_strip.set_bounds(rect(0, 0, bottom_w, TAB_H)).ok();
+        toolbar.set_bounds(rect(0, TAB_H, bottom_w, TOOLBAR_H)).ok();
+        for tab in tabs { tab.set_bounds(rect(0, TAB_H + TOOLBAR_H, bottom_w, area_h)).ok(); }
         crate::protocol::Viewport {
             x: origin.x,
-            y: origin.y + (TOOLBAR_H as f64 * scale) as i32,
-            width: ((w - TAB_W) as f64 * scale) as i32,
+            y: origin.y + ((TAB_H + TOOLBAR_H) as f64 * scale) as i32,
+            width: (bottom_w as f64 * scale) as i32,
             height: (area_h as f64 * scale) as i32,
         }
     }
@@ -658,8 +660,8 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
         Err(_) => "http://abterm.localhost/toolbar.html".to_string(),
     };
     let toolbar = WebViewBuilder::new_with_web_context(&mut context)
-        .with_bounds(rect(TERMINAL_W + DIVIDER_W, 0,
-            WINDOW_W - TERMINAL_W - DIVIDER_W - TAB_W, TOOLBAR_H))
+        .with_bounds(rect(TERMINAL_W + DIVIDER_W, TAB_H,
+            WINDOW_W - TERMINAL_W - DIVIDER_W, TOOLBAR_H))
         .with_custom_protocol("abterm".into(), move |_id, request| {
             serve_abterm(&toolbar_assets, &request)
         })
@@ -680,7 +682,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
     let tabs_ready_proxy = event_loop.create_proxy();
     let tabs_assets = term_dir.clone();
     let tab_strip = WebViewBuilder::new_with_web_context(&mut context)
-        .with_bounds(rect(WINDOW_W - TAB_W, 0, TAB_W, WINDOW_H))
+        .with_bounds(rect(TERMINAL_W + DIVIDER_W, 0, WINDOW_W - TERMINAL_W - DIVIDER_W, TAB_H))
         .with_custom_protocol("abterm".into(), move |_id, request| {
             serve_abterm(&tabs_assets, &request)
         })
@@ -1818,7 +1820,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 crate::ipc::UserEvent::SplitDelta { delta } => {
                     let (min_size, max_size) = if dock == "left" {
-                        (MIN_TERM, (win_w * 32 / 100).max(MIN_TERM).min(win_w - TAB_W - 360))
+                        (MIN_TERM, (win_w * 32 / 100).max(MIN_TERM).min(win_w - 360))
                     } else {
                         (180, (win_h * 40 / 100).max(180).min(win_h - 300))
                     };

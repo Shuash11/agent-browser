@@ -31,7 +31,7 @@ Typography: system stack `Segoe UI Variable, Segoe UI, Inter, system-ui, sans-se
 
 ## Layout
 - Window 1600×900 default, **resizable** with min 1100×680.
-- Page tabs share one WebContext and are created on demand. A 140 px tab strip sits on the far right; the agent viewport excludes it.
+- Page tabs share one WebContext and are created on demand. A 40 px horizontal tab strip sits across the top of the page area with favicons, close buttons, a "+" button, and a dropdown for tabs that don't fit; the agent viewport starts below it.
 - Tab 1 defaults to an app-styled New Tab page: seven site shortcuts that all navigate inside the harness — TikTok, YouTube, Facebook, Instagram, GitHub, Edge (MSN.com), Chrome (Google.com). No external app launch and no download page. Custom-source field stores a user-supplied authorized download URL in localStorage. No third-party downloader is bundled and no search input is present; URL entry belongs in the browser toolbar.
 - Tab strip rows expose focus, close (×), and reopen actions for both user and agent. Closing the last open tab automatically opens a fresh New Tab.
 - Layout cache: one harness-side DOM scan per page state; elements receive stable IDs (`eN`) and screen-space centres. Cache invalidates on navigation, scroll, resize, dock change, tab switch, and DOM mutation.

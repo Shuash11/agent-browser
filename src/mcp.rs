@@ -172,7 +172,7 @@ fn help_json(filter: Option<&str>) -> String {
         ("browser_forward", "Go forward in history.", "{}"),
         ("browser_reload", "Reload the active tab.", "{}"),
         ("browser_list_tabs", "List open tabs.", "{}"),
-        ("browser_focus_tab", "Focus a tab by index.", "{\"index\":0}"),
+        ("browser_focus_tab", "Click/focus a tab by index in the top tab bar.", "{\"index\":0}"),
         ("browser_close_tab", "Close a tab by index.", "{\"index\":2}"),
         ("browser_scroll_dom", "Scroll by pixels; dy>0 scrolls down.", "{\"dx\":0,\"dy\":300}"),
         ("browser_scroll_into_view", "Scroll to text into centre view.", "{\"text\":\"Submit\"}"),

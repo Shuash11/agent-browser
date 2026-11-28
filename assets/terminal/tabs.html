@@ -6,64 +6,127 @@
 <link rel="stylesheet" href="theme.css">
 <link rel="stylesheet" href="icons.css">
 <style>
-  html, body { height:100%; }
-  body { background:var(--surface-solid); border-left:1px solid var(--line); overflow:hidden; }
-  #head { height:36px; display:flex; align-items:center; padding:0 var(--space-3);
-          border-bottom:1px solid var(--line); color:var(--muted); font-size:11px;
-          text-transform:uppercase; letter-spacing:.08em; }
-  #list { padding:var(--space-2); display:flex; flex-direction:column; gap:var(--space-1); }
-  .row { display:flex; gap:var(--space-1); width:100%; }
-  .tab { flex:1; min-width:0; min-height:44px; padding:6px var(--space-2); text-align:left;
-         border:1px solid transparent; border-radius:var(--radius-md); background:transparent;
-         display:flex; flex-direction:column; gap:2px; overflow:hidden; }
+  html, body { height:100%; margin:0; }
+  body { background:var(--surface-solid); border-bottom:1px solid var(--line);
+         overflow:hidden; font-family:var(--sans); }
+  #strip { display:flex; align-items:center; gap:4px; height:100%;
+           padding:4px 8px; box-sizing:border-box; }
+  #list { display:flex; align-items:center; gap:4px; flex:1; min-width:0;
+          overflow:hidden; }
+  .tab { flex:0 1 200px; min-width:92px; max-width:200px; height:32px;
+         display:flex; align-items:center; gap:7px; padding:0 7px;
+         border:1px solid transparent; border-radius:8px; background:transparent;
+         color:var(--text); font-size:12px; text-align:left; overflow:hidden; }
   .tab:hover { background:var(--surface-raised); }
-  .tab.active { border-color:var(--accent); background:var(--accent-soft); }
-  .tab.closed { opacity:.45; }
-  .tab b { font-size:11px; color:var(--text); white-space:nowrap; overflow:hidden;
-           text-overflow:ellipsis; font-weight:600; }
-  .tab small { font-size:10px; color:var(--muted); white-space:nowrap; overflow:hidden;
-               text-overflow:ellipsis; }
-  .close { width:24px; min-height:44px; flex:none; padding:0; font-size:14px; border-radius:var(--radius-md); }
-  #new { margin:var(--space-2); width:calc(100% - 24px); min-height:28px; font-size:12px;
-         display:flex; align-items:center; justify-content:center; gap:var(--space-2); }
-  .close .icon { width:12px; height:12px; }
+  .tab.active { background:var(--surface-raised); border-color:var(--line-strong); }
+  .tab.closed { opacity:.5; }
+  .tab .fav { width:16px; height:16px; flex:none; border-radius:3px; }
+  .tab .label { flex:1; min-width:0; overflow:hidden; white-space:nowrap;
+                text-overflow:ellipsis; }
+  .tab .x { flex:none; width:18px; height:18px; padding:0; font-size:12px;
+             border:0; border-radius:4px; background:transparent; color:var(--muted); }
+  .tab .x:hover { background:var(--line-strong); color:var(--text); }
+  #new, #overflow { flex:none; width:28px; height:28px; padding:0; border-radius:7px;
+                     display:flex; align-items:center; justify-content:center;
+                     font-size:16px; color:var(--muted); }
+  #overflow { display:none; position:relative; }
+  #menu { display:none; position:absolute; right:0; top:36px; z-index:20;
+          min-width:220px; max-height:300px; overflow:auto;
+          background:var(--surface-solid); border:1px solid var(--line-strong);
+          border-radius:9px; box-shadow:var(--shadow-panel); padding:5px; }
+  #menu.open { display:block; }
+  #menu button { display:flex; align-items:center; gap:8px; width:100%;
+                 padding:7px 8px; font-size:12px; color:var(--text);
+                 border:0; border-radius:6px; background:transparent; text-align:left; }
+  #menu button:hover { background:var(--surface-raised); }
+  #menu img { width:16px; height:16px; border-radius:3px; }
 </style>
 </head>
 <body>
-<div id="head">Tabs</div>
-<div id="list"></div>
-<button id="new" aria-label="Open a new tab"><span class="icon i-plus"></span> New tab</button>
+<div id="strip">
+  <div id="list"></div>
+  <button id="new" aria-label="New tab">+</button>
+  <button id="overflow" aria-label="More tabs">&#9662;<div id="menu"></div></button>
+</div>
 <script>
   var list = document.getElementById('list');
+  var menu = document.getElementById('menu');
+  var overflow = document.getElementById('overflow');
+  var tabData = [];
+
   function send(kind, index) {
     var msg = { type: kind };
     if (index !== undefined) msg.index = index;
     window.chrome.webview.postMessage(JSON.stringify(msg));
   }
-  window.__setTabs = function (titles, urls, active, closed) {
+
+  function favicon(url) {
+    try {
+      var host = new URL(url).hostname;
+      return host ? 'https://www.google.com/s2/favicons?domain=' + encodeURIComponent(host) + '&sz=32' : '';
+    } catch (e) { return ''; }
+  }
+
+  function tabButton(i, small) {
+    var d = tabData[i];
+    var b = document.createElement('button');
+    b.className = 'tab' + (i === activeIndex ? ' active' : '') + (d.closed ? ' closed' : '');
+    b.setAttribute('aria-label', 'Tab ' + (i + 1) + ': ' + d.title);
+    var img = document.createElement('img');
+    img.className = 'fav';
+    img.src = favicon(d.url);
+    img.alt = '';
+    img.onerror = function () { this.style.visibility = 'hidden'; };
+    var label = document.createElement('span');
+    label.className = 'label';
+    label.textContent = (d.closed ? '↺ ' : '') + (d.title || ('Tab ' + (i + 1)));
+    b.appendChild(img); b.appendChild(label);
+    if (!small) {
+      var x = document.createElement('span');
+      x.className = 'x';
+      x.textContent = d.closed ? '·' : '×';
+      x.title = 'Close tab ' + (i + 1);
+      x.addEventListener('click', function (e) { e.stopPropagation(); if (!d.closed) send('close', i); });
+      b.appendChild(x);
+    }
+    b.addEventListener('click', function () { send(d.closed ? 'reopen' : 'focus', i); });
+    return b;
+  }
+
+  var activeIndex = 0;
+  function fit() {
     list.innerHTML = '';
-    titles.forEach(function (title, i) {
-      var row = document.createElement('div');
-      row.className = 'row';
-      var tab = document.createElement('button');
-      tab.className = 'tab' + (i === active ? ' active' : '') + (closed[i] ? ' closed' : '');
-      tab.setAttribute('aria-label', 'Tab ' + (i + 1) + ': ' + title);
-      tab.innerHTML = '<b></b><small></small>';
-      tab.querySelector('b').textContent = (closed[i] ? '↺ ' : '') + (title || ('Tab ' + (i + 1)));
-      tab.querySelector('small').textContent = closed[i] ? 'closed — reopen' : (urls[i] || '');
-      tab.addEventListener('click', function () { send(closed[i] ? 'reopen' : 'focus', i); });
-      var close = document.createElement('button');
-      close.className = 'close';
-      close.innerHTML = closed[i] ? '·' : '<span class="icon i-x"></span>';
-      close.setAttribute('aria-label', 'Close tab ' + (i + 1));
-      close.disabled = !!closed[i];
-      close.addEventListener('click', function (e) { e.stopPropagation(); send('close', i); });
-      row.appendChild(tab);
-      row.appendChild(close);
-      list.appendChild(row);
+    menu.innerHTML = '';
+    var available = list.clientWidth;
+    var used = 0;
+    var hidden = [];
+    for (var i = 0; i < tabData.length; i++) {
+      var b = tabButton(i, false);
+      var w = Math.min(200, Math.max(92, 92 + String(tabData[i].title || '').length * 5));
+      if (used + w + 4 > available && used > 0) { hidden.push(i); continue; }
+      used += w + 4;
+      list.appendChild(b);
+    }
+    overflow.style.display = hidden.length ? 'flex' : 'none';
+    if (hidden.length) {
+      hidden.forEach(function (i) { menu.appendChild(tabButton(i, true)); });
+    }
+  }
+
+  window.__setTabs = function (titles, urls, active, closed) {
+    activeIndex = active;
+    tabData = titles.map(function (t, i) {
+      return { title: t, url: urls[i] || '', closed: !!closed[i] };
     });
+    fit();
   };
   document.getElementById('new').addEventListener('click', function () { send('newtab'); });
+  overflow.addEventListener('click', function (e) {
+    e.stopPropagation();
+    menu.classList.toggle('open');
+  });
+  document.addEventListener('click', function () { menu.classList.remove('open'); });
+  window.addEventListener('resize', fit);
 </script>
 </body>
 </html>
