@@ -44,7 +44,8 @@ Do not invent strategies. Use these fixed recipes:
 7. **Unsure about arguments:** call `browser_help {"tool":"browser_click_id"}` — it returns the exact JSON shape.
 8. **Tabs:** the tab bar is horizontal at the top. To "click" a tab, use `browser_focus_tab {"index":N}` (0-based, left to right); `browser_list_tabs` shows current tabs. The overflow menu holds tabs that don't fit.
 9. **Batch to save time:** use one Code Mode `execute` call for several independent reads, and `browser_act {"steps":[...]}` for a short sequential browser sequence. Fewer tool calls means fewer model turns.
-10. **Never** type a credential. That is the one hard block.
+10. **Observer → action:** when using `observer_*` tools, act only on `fresh` elements. Use `observer_get_actionable_elements` for coordinates; UIA elements use `browser_click {x,y}`, harness DOM elements use `browser_click_id`. Never treat a UIA ID as a layout ID. Use `observer_wait_for_event` for event-driven flows and `observer_verify_action` with the pre-action timestamp to confirm the screen changed.
+11. **Never** type a credential. That is the one hard block.
 
 ## Policy-driven scope rules
 

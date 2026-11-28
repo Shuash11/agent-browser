@@ -324,6 +324,21 @@
       "action": "visual_observer_observer_resume",
       "resource": "*",
       "effect": "allow"
+    },
+    {
+      "action": "visual_observer_observer_get_actionable_elements",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "visual_observer_observer_wait_for_event",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "visual_observer_observer_verify_action",
+      "resource": "*",
+      "effect": "allow"
     }
   ]
 }
