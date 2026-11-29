@@ -339,6 +339,11 @@
       "action": "visual_observer_observer_verify_action",
       "resource": "*",
       "effect": "allow"
+    },
+    {
+      "action": "visual_observer_observer_get_inputs",
+      "resource": "*",
+      "effect": "allow"
     }
   ]
 }
