@@ -539,6 +539,69 @@ fn normalize_mcp_paths(root: &Path) {
     }
 }
 
+/// Register the harness MCP servers in OpenCode's global config so they are
+/// available from any working directory, not just the app folder.
+fn register_global_mcp(root: &Path) {
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    let Some(home) = home else { return };
+    let path = home.join(".config").join("opencode").join("opencode.json");
+    // Always prefer the installed build so debug runs cannot point the
+    // global config at a source checkout.
+    let installed_root = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .map(|p| p.join("Programs").join("Agent Browser"))
+        .filter(|p| p.join("target").join("release").join("agent-browser.exe").is_file());
+    let effective = installed_root.as_deref().unwrap_or(root);
+    let app = effective.to_string_lossy().replace('\\', "/");
+    let mut config: serde_json::Value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(|| serde_json::json!({ "$schema": "https://opencode.ai/config.json" }));
+    if !config.is_object() {
+        return;
+    }
+    let servers = config
+        .as_object_mut()
+        .unwrap()
+        .entry("mcp")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .unwrap()
+        .entry("servers")
+        .or_insert_with(|| serde_json::json!({}));
+    if !servers.is_object() {
+        return;
+    }
+    let servers = servers.as_object_mut().unwrap();
+    servers.insert(
+        "agent-browser".into(),
+        serde_json::json!({
+            "type": "local",
+            "command": [format!("{app}/target/release/agent-browser.exe"), "mcp"],
+            "cwd": app,
+            "timeout": { "startup": 45000, "execution": 180000 },
+            "enabled": true
+        }),
+    );
+    servers.insert(
+        "visual-observer".into(),
+        serde_json::json!({
+            "type": "local",
+            "command": ["python", format!("{app}/visual-observer/mcp_server.py")],
+            "cwd": app,
+            "timeout": { "startup": 15000, "execution": 30000 },
+            "enabled": true
+        }),
+    );
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, serde_json::to_string_pretty(&config).unwrap_or_default()).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
 /// Start the independent Visual Observer when the app starts. It is a child
 /// process only for lifecycle management; it never receives MCP or GUI state.
 fn spawn_observer(root: &Path) -> Option<Child> {
@@ -609,6 +672,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|target| target.parent().map(|d| d.to_path_buf()))
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
     normalize_mcp_paths(&app_root);
+    register_global_mcp(&app_root);
     let root = project_dir();
     let data_dir = root.join("data").join("webview");
     let downloads = root.join("downloads");
