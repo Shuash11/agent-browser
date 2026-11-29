@@ -507,6 +507,38 @@ try { window.addEventListener('scroll', function () {
 }, true); } catch (e) {}
 })();"#;
 
+/// OpenCode may resolve relative MCP commands/cwd against the workspace
+/// rather than the config file. Rewrite them to absolute app paths at startup
+/// so the agent-browser and observer bridges always launch.
+fn normalize_mcp_paths(root: &Path) {
+    let root_text = root.to_string_lossy().replace('\\', "/");
+    let exe = format!("{root_text}/target/release/agent-browser.exe");
+    let observer = format!("{root_text}/visual-observer/mcp_server.py");
+    for name in [
+        "opencode.jsonc",
+        ".opencode/opencode.jsonc",
+        "opencode.cloud.jsonc",
+        "opencode.local.jsonc",
+    ] {
+        let path = root.join(name);
+        let Ok(original) = std::fs::read_to_string(&path) else { continue };
+        let mut updated = original
+            .replace("./target/release/agent-browser.exe", &exe)
+            .replace("./visual-observer/mcp_server.py", &observer);
+        // Keep cwd absolute too; a literal "." is ambiguous for OpenCode.
+        updated = updated.replace("\"cwd\": \".\"", &format!("\"cwd\": \"{root_text}\""));
+        if updated == original {
+            continue;
+        }
+        let tmp = path.with_extension("jsonc.tmp");
+        if std::fs::write(&tmp, &updated).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+            // Config normalized.
+        } else {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
+
 /// Start the independent Visual Observer when the app starts. It is a child
 /// process only for lifecycle management; it never receives MCP or GUI state.
 fn spawn_observer(root: &Path) -> Option<Child> {
@@ -568,6 +600,15 @@ fn activate_tab(
 }
 
 pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
+    // Use the executable's directory, not the process cwd: the desktop
+    // launcher starts powershell elsewhere.
+    let app_root = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .and_then(|release| release.parent().map(|d| d.to_path_buf()))
+        .and_then(|target| target.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+    normalize_mcp_paths(&app_root);
     let root = project_dir();
     let data_dir = root.join("data").join("webview");
     let downloads = root.join("downloads");
