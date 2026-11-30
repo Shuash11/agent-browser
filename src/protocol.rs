@@ -87,13 +87,24 @@ pub enum Command {
     ResolveId { id: String, refresh: bool },
     /// Click a layout element directly in the DOM (no OS cursor movement).
     DomClick { id: String },
+    /// Read back the focused element after typing; reports focus_not_acquired.
+    VerifyText { text: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Response {
     Ok { message: String },
-    Screenshot { path: String, width: u32, height: u32 },
+    Screenshot {
+        path: String,
+        width: u32,
+        height: u32,
+        /// Coordinate space of the PNG pixels (CSS page pixels).
+        coordinate_space: String,
+        /// Physical-screen origin of the captured viewport.
+        origin_x: i32,
+        origin_y: i32,
+    },
     Tabs { tabs: Vec<TabInfo> },
     Viewport { viewport: Viewport },
     /// Text result from a page query (JSON string for structured results).

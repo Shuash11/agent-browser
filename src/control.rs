@@ -232,6 +232,7 @@ impl Controller {
             Command::HoverId { .. } => "hover_id",
             Command::ResolveId { .. } => "resolve_id",
             Command::DomClick { .. } => "dom_click",
+            Command::VerifyText { .. } => "verify_text",
         };
         let line = format!("{{\"ts\":{ts},\"action\":\"{name}\",\"ok\":{ok}}}\n");
         if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -340,6 +341,9 @@ impl Controller {
                             path: path.clone(),
                             width: v.width as u32,
                             height: v.height as u32,
+                            coordinate_space: "page_pixels".into(),
+                            origin_x: v.x,
+                            origin_y: v.y,
                         },
                         Err(e) => Response::Error { message: e.to_string() },
                     },
@@ -451,7 +455,8 @@ impl Controller {
             | Command::NewTab { .. } | Command::Back | Command::Forward
             | Command::Reload | Command::GetPolicy { .. }
             | Command::ModelStatus | Command::ModelLoad { .. } | Command::ModelUse { .. }
-            | Command::ModelStop | Command::HoverId { .. } | Command::ResolveId { .. } => Response::Error {
+            | Command::ModelStop | Command::HoverId { .. } | Command::ResolveId { .. }
+            | Command::VerifyText { .. } => Response::Error {
                 message: "command must be handled by the GUI event loop".into(),
             },
         };

@@ -32,6 +32,9 @@ pub struct ClickParams {
     pub y: i32,
     /// left, right, or middle
     pub button: String,
+    /// "screen" (default) or "page". Page coords come from browser_layout's
+    /// page_x/page_y or browser_screenshot; screen coords come from sx/sy.
+    pub space: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -213,6 +216,32 @@ fn help_json(filter: Option<&str>) -> String {
     .unwrap_or_else(|_| "{\"tools\":[]}".to_string())
 }
 
+/// Re-scan the DOM immediately before an ID-based action when the policy
+/// allows it. The cached layout goes stale the instant a page re-renders
+/// (e.g. after submitting a prompt), which otherwise makes `e7` point at a
+/// different button than it did when it was read.
+async fn ensure_fresh_layout() -> Result<(), McpError> {
+    let raw = pack(ipc::call(Command::GetPolicy { reload: false }).await)?;
+    let fresh = serde_json::from_str::<serde_json::Value>(&raw)
+        .ok()
+        .and_then(|v| v.get("fresh_layout_actions").and_then(|b| b.as_bool()))
+        .unwrap_or(true);
+    if fresh {
+        let _ = pack(ipc::call(Command::Layout { refresh: true }).await)?;
+    }
+    Ok(())
+}
+
+/// Type, then read the focused element back so a synthetic-click focus
+/// failure cannot be reported as success.
+async fn type_and_verify(text: String) -> Result<String, McpError> {
+    let typed = pack(ipc::call(Command::Type { text: text.clone() }).await)?;
+    if typed.contains("\"status\":\"error\"") {
+        return Ok(typed);
+    }
+    pack(ipc::call(Command::VerifyText { text }).await)
+}
+
 fn pack(r: Result<Response, String>) -> Result<String, McpError> {
     match r {
         Ok(Response::Text { text }) => Ok(text),
@@ -243,7 +272,7 @@ impl BrowserService {
         pack(ipc::call(Command::Move { x: p.x, y: p.y }).await)
     }
 
-    #[tool(description = "Click point. {\"x\":800,\"y\":400,\"button\":\"left\"}")]
+    #[tool(description = "Click point. {\"x\":800,\"y\":400,\"button\":\"left\",\"space\":\"screen\"}; space=page converts layout page_x/page_y or screenshot pixels")]
     async fn browser_click(
         &self,
         Parameters(p): Parameters<ClickParams>,
@@ -259,7 +288,20 @@ impl BrowserService {
                 ))
             }
         };
-        pack(ipc::call(Command::Click { x: p.x, y: p.y, button }).await)
+        let (x, y) = if p.space.as_deref() == Some("page") {
+            // Screenshot pixels and layout page_x/page_y are CSS page
+            // coordinates; translate them into the physical viewport before
+            // the OS-level click. Existing screen-space calls are unchanged.
+            let raw = pack(ipc::call(Command::GetViewport).await)?;
+            let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+            let viewport = parsed.get("viewport").unwrap_or(&parsed);
+            let origin_x = viewport.get("x").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            let origin_y = viewport.get("y").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            (origin_x + p.x, origin_y + p.y)
+        } else {
+            (p.x, p.y)
+        };
+        pack(ipc::call(Command::Click { x, y, button }).await)
     }
 
     #[tool(description = "Scroll at point (dy>0 down). {\"x\":800,\"y\":400,\"dx\":0,\"dy\":300}")]
@@ -275,7 +317,7 @@ impl BrowserService {
         &self,
         Parameters(p): Parameters<TextParams>,
     ) -> Result<String, McpError> {
-        pack(ipc::call(Command::Type { text: p.text }).await)
+        type_and_verify(p.text).await
     }
 
     #[tool(description = "Press key or chord. {\"key\":\"Ctrl+C\"}")]
@@ -325,6 +367,7 @@ impl BrowserService {
         &self,
         Parameters(p): Parameters<IdParams>,
     ) -> Result<String, McpError> {
+        ensure_fresh_layout().await?;
         // ID clicks are DOM-targeted by default: exact element, no cursor movement.
         pack(ipc::call(Command::DomClick { id: p.id }).await)
     }
@@ -334,11 +377,12 @@ impl BrowserService {
         &self,
         Parameters(p): Parameters<TypeIdParams>,
     ) -> Result<String, McpError> {
+        ensure_fresh_layout().await?;
         let clicked = pack(ipc::call(Command::DomClick { id: p.id }).await)?;
         if clicked.contains("\"status\":\"error\"") {
             return Ok(clicked);
         }
-        pack(ipc::call(Command::Type { text: p.text }).await)
+        type_and_verify(p.text).await
     }
 
     #[tool(description = "Read page title, URL and text. {}")]
@@ -488,6 +532,7 @@ impl BrowserService {
                     let id = step.id.clone().ok_or_else(|| {
                         McpError::invalid_params("click_id needs id", None)
                     })?;
+                    ensure_fresh_layout().await?;
                     pack(ipc::call(Command::DomClick { id }).await)
                 }
                 "type_id" => {
@@ -497,11 +542,12 @@ impl BrowserService {
                     let text = step.text.clone().ok_or_else(|| {
                         McpError::invalid_params("type_id needs text", None)
                     })?;
+                    ensure_fresh_layout().await?;
                     let clicked = pack(ipc::call(Command::DomClick { id }).await)?;
                     if clicked.contains("\"status\":\"error\"") {
                         Ok(clicked)
                     } else {
-                        pack(ipc::call(Command::Type { text }).await)
+                        type_and_verify(text).await
                     }
                 }
                 "key" => {

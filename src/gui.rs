@@ -109,8 +109,15 @@ struct LayoutEntry {
     tag: String,
     role: String,
     label: String,
+    /// Screen (physical display) coordinates; kept for compatibility.
     sx: i32,
     sy: i32,
+    /// Explicit screen-space aliases (same values as sx/sy).
+    screen_x: i32,
+    screen_y: i32,
+    /// Page/CSS pixel coordinates from getBoundingClientRect.
+    page_x: i32,
+    page_y: i32,
     w: i32,
     h: i32,
 }
@@ -338,15 +345,55 @@ fn build_tab(
 
 /// JS that clicks one element from the same filtered set used by the layout
 /// cache, by its stable index. No OS cursor movement, no coordinate math.
+/// Focus is set explicitly: a synthetic `.click()` alone does not focus a
+/// contenteditable (e.g. Google Flow's prompt editor), so the following type
+/// would go to `body` and silently disappear.
 pub fn dom_click_js(index: usize) -> String {
     format!(
         "(function(){{var out=[];var els=document.querySelectorAll(\
-         'a,button,input,textarea,select,[role=button],[role=link],[role=textbox],[onclick]');\
+         'a,button,input,textarea,select,[role=button],[role=link],[role=textbox],[onclick],\
+         [contenteditable=\"true\"],div[role=\"textbox\"]');\
          for(var i=0;i<els.length;i++){{var e=els[i];var r=e.getBoundingClientRect();\
          if(r.width<2||r.height<2||r.bottom<0||r.top>window.innerHeight)continue;\
          var s=getComputedStyle(e);if(s.visibility==='hidden'||s.display==='none'||s.opacity==='0')continue;\
-         out.push(e);}}var t=out[{index}];if(!t)return false;t.click();return true;}})()"
+         out.push(e);}}var t=out[{index}];if(!t)return JSON.stringify({{ok:false,focused:false}});\
+         try{{if(t.isContentEditable){{t.focus();var sel=window.getSelection();\
+         if(sel){{var range=document.createRange();range.selectNodeContents(t);\
+         range.collapse(false);sel.removeAllRanges();sel.addRange(range);}}}}\
+         else if(typeof t.focus==='function'){{try{{t.focus({{preventScroll:true}});}}\
+         catch(e){{t.focus();}}}}}}catch(e){{}}\
+         t.click();var focused=document.activeElement===t||t.contains(document.activeElement);\
+         return JSON.stringify({{ok:true,focused:focused,editable:!!t.isContentEditable}});}})()"
     )
+}
+
+/// JS that reads back the focused element after typing. Contenteditable
+/// editors expose `textContent`, inputs expose `value`; either way a missing
+/// value means the keystrokes went nowhere and the caller must see an error.
+pub fn verify_type_js(text: &str) -> String {
+    let needle = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        "(function(){{var n={needle};var a=document.activeElement;\
+         if(!a)return JSON.stringify({{ok:false,focused:false}});\
+         var v=(a.value!==undefined&&a.value!==null)?String(a.value):'';\
+         var t=(a.isContentEditable)?String(a.textContent||''):'';\
+         return JSON.stringify({{ok:(v+t).indexOf(n)>=0,focused:true,editable:!!a.isContentEditable}});}})()"
+    )
+}
+
+/// Parse a `evaluate_script` result (WebView2 may wrap it in quotes).
+pub fn script_ok(raw: &str) -> bool {
+    let mut value = raw.trim().to_string();
+    if value.starts_with('"') && value.ends_with('"') {
+        value = value[1..value.len() - 1].replace("\\\"", "\"");
+    }
+    match serde_json::from_str::<serde_json::Value>(&value) {
+        Ok(serde_json::Value::Bool(ok)) => ok,
+        Ok(serde_json::Value::Object(map)) => {
+            map.get("ok").and_then(|v| v.as_bool()).unwrap_or(false)
+        }
+        _ => false,
+    }
 }
 
 fn page_text_js() -> String {
@@ -1442,6 +1489,9 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         crate::protocol::Command::ScrollIntoView { text } => {
                             Some(("scroll_into_view", scroll_into_view_js(text)))
                         }
+                        crate::protocol::Command::VerifyText { text } => {
+                            Some(("verify_text", verify_type_js(text)))
+                        }
                         _ => None,
                     };
                     if let Some((kind, js)) = query {
@@ -1681,6 +1731,20 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         });
                         return;
                     }
+                    if kind == "verify_text" {
+                        let message = if script_ok(&text) {
+                            "typed".to_string()
+                        } else {
+                            "typed text not found in focused element (focus_not_acquired)".to_string()
+                        };
+                        let response = if script_ok(&text) {
+                            crate::protocol::Response::Ok { message }
+                        } else {
+                            crate::protocol::Response::Error { message }
+                        };
+                        let _ = reply.send(response);
+                        return;
+                    }
                     let is_scan = kind == "page_elements" || kind == "layout";
                     let converted = if is_scan {
                         match serde_json::from_str::<serde_json::Value>(&text) {
@@ -1703,8 +1767,16 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                                             el.get("x").and_then(|n| n.as_f64()),
                                             el.get("y").and_then(|n| n.as_f64()),
                                         ) {
-                                            el["sx"] = serde_json::json!((vv.x as f64 + x * rx) as i32);
-                                            el["sy"] = serde_json::json!((vv.y as f64 + y * ry) as i32);
+                                            let screen_x = (vv.x as f64 + x * rx) as i32;
+                                            let screen_y = (vv.y as f64 + y * ry) as i32;
+                                            el["sx"] = serde_json::json!(screen_x);
+                                            el["sy"] = serde_json::json!(screen_y);
+                                            // Explicit names remove the ambiguity that
+                                            // made screenshot page coords look clickable.
+                                            el["screen_x"] = serde_json::json!(screen_x);
+                                            el["screen_y"] = serde_json::json!(screen_y);
+                                            el["page_x"] = serde_json::json!(x as i32);
+                                            el["page_y"] = serde_json::json!(y as i32);
                                         }
                                     }
                                 }
@@ -1740,6 +1812,14 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                                     label: el.get("label").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                                     sx: el.get("sx").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
                                     sy: el.get("sy").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+                                    screen_x: el.get("screen_x").and_then(|v| v.as_i64())
+                                        .unwrap_or_else(|| el.get("sx").and_then(|v| v.as_i64()).unwrap_or(0)) as i32,
+                                    screen_y: el.get("screen_y").and_then(|v| v.as_i64())
+                                        .unwrap_or_else(|| el.get("sy").and_then(|v| v.as_i64()).unwrap_or(0)) as i32,
+                                    page_x: el.get("page_x").and_then(|v| v.as_i64())
+                                        .unwrap_or_else(|| el.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0) as i64) as i32,
+                                    page_y: el.get("page_y").and_then(|v| v.as_i64())
+                                        .unwrap_or_else(|| el.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0) as i64) as i32,
                                     w: el.get("w").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
                                     h: el.get("h").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
                                 });
@@ -2005,5 +2085,44 @@ mod tests {
     #[test]
     fn empty_destination_is_rejected() {
         assert_eq!(navigation_url("  "), None);
+    }
+
+    #[test]
+    fn dom_click_sets_focus_for_contenteditable() {
+        let js = super::dom_click_js(0);
+        assert!(js.contains("isContentEditable"));
+        assert!(js.contains("sel.addRange"));
+        assert!(js.contains("focused"));
+    }
+
+    #[test]
+    fn verify_type_reads_focused_value() {
+        let js = super::verify_type_js("hello");
+        assert!(js.contains("activeElement"));
+        assert!(js.contains("textContent"));
+        assert!(js.contains("hello"));
+    }
+
+    #[test]
+    fn layout_entries_expose_explicit_coordinate_spaces() {
+        let entry = super::LayoutEntry {
+            id: "e1".into(), tag: "DIV".into(), role: "textbox".into(),
+            label: "Prompt".into(), sx: 100, sy: 200, screen_x: 100,
+            screen_y: 200, page_x: 50, page_y: 60, w: 30, h: 20,
+        };
+        let json = serde_json::to_value(&entry).unwrap();
+        assert_eq!(json["sx"], 100);
+        assert_eq!(json["screen_x"], 100);
+        assert_eq!(json["page_x"], 50);
+    }
+
+    #[test]
+    fn script_results_are_parsed_defensively() {
+        assert!(super::script_ok("true"));
+        assert!(super::script_ok("{\"ok\":true,\"focused\":true}"));
+        assert!(super::script_ok("\"{\\\"ok\\\":true}\""));
+        assert!(!super::script_ok("false"));
+        assert!(!super::script_ok("{\"ok\":false}"));
+        assert!(!super::script_ok("not json"));
     }
 }
