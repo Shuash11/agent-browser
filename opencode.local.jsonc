@@ -349,6 +349,11 @@
       "action": "visual_observer_observer_get_page_text",
       "resource": "*",
       "effect": "allow"
+    },
+    {
+      "action": "visual_observer_observer_mark_action_baseline",
+      "resource": "*",
+      "effect": "allow"
     }
   ]
 }
