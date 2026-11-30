@@ -315,6 +315,11 @@
       "action": "visual_observer_observer_get_inputs",
       "resource": "*",
       "effect": "allow"
+    },
+    {
+      "action": "visual_observer_observer_get_page_text",
+      "resource": "*",
+      "effect": "allow"
     }
   ]
 }
