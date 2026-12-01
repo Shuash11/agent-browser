@@ -31,6 +31,8 @@ pub enum UserEvent {
     SplitDelta { delta: i32 },
     /// User action from the browser toolbar or a tab page. `tab` identifies the source tab.
     BrowserAction { kind: String, value: Option<String>, tab: Option<usize> },
+    /// OS files/folders dropped onto a tab while its files drawer is open.
+    FilesDropped { tab: usize, paths: Vec<std::path::PathBuf> },
     /// User action from the tab strip.
     TabAction { kind: String, index: Option<usize> },
     /// Tab strip page finished loading; safe to inject the tab list.

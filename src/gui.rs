@@ -11,6 +11,7 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::WindowBuilder;
 use url::Url;
 use wry::dpi::{LogicalPosition, LogicalSize, Position, Size};
+use wry::DragDropEvent;
 use wry::WebContext;
 use wry::WebViewBuilder;
 
@@ -338,6 +339,82 @@ fn files_read_json(rel: &str) -> String {
     }
 }
 
+/// Copy OS-dropped files or folder trees into the shared folder. Only regular
+/// files are copied; symlinks are skipped and each file is capped at 2 MB.
+fn files_import_json(paths: &[PathBuf]) -> String {
+    let root = crate::mcp::shared_root();
+    if let Err(e) = fs::create_dir_all(&root) {
+        return serde_json::json!({ "error": format!("shared folder unavailable: {e}") }).to_string();
+    }
+    let mut added = 0usize;
+    let mut errors: Vec<String> = Vec::new();
+
+    fn safe_name(name: &str) -> bool {
+        !name.is_empty() && name.len() <= 200 && !name.contains('/')
+            && !name.contains('\\') && !name.contains("..")
+    }
+
+    fn copy_file(src: &Path, root: &Path, rel: &str, added: &mut usize, errors: &mut Vec<String>) {
+        let size = match fs::metadata(src).map(|m| m.len()) {
+            Ok(size) => size,
+            Err(e) => { errors.push(format!("{}: {e}", src.display())); return; }
+        };
+        if size > crate::mcp::MAX_SHARED_BYTES {
+            errors.push(format!("{}: too large (max 2 MB)", src.display()));
+            return;
+        }
+        let target = match crate::mcp::resolve_within(root, rel) {
+            Ok(path) => path,
+            Err(e) => { errors.push(format!("{rel}: {e}")); return; }
+        };
+        if let Some(parent) = target.parent() {
+            if let Err(e) = fs::create_dir_all(parent) {
+                errors.push(format!("{rel}: {e}"));
+                return;
+            }
+        }
+        match fs::copy(src, &target) {
+            Ok(_) => *added += 1,
+            Err(e) => errors.push(format!("{rel}: {e}")),
+        }
+    }
+
+    for path in paths {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+        if !safe_name(&name) {
+            errors.push(format!("{name}: invalid name"));
+            continue;
+        }
+        if path.is_dir() {
+            let mut stack: Vec<(PathBuf, String, usize)> = vec![(path.clone(), name.clone(), 0)];
+            while let Some((dir, prefix, depth)) = stack.pop() {
+                if depth > 8 { errors.push(format!("{prefix}: folder too deep")); continue; }
+                let Ok(read) = fs::read_dir(&dir) else { continue };
+                for entry in read.flatten() {
+                    let Ok(kind) = entry.file_type() else { continue };
+                    let child = entry.file_name().to_string_lossy().to_string();
+                    if !safe_name(&child) || kind.is_symlink() { continue; }
+                    let rel = format!("{prefix}/{child}");
+                    if kind.is_dir() { stack.push((entry.path(), rel, depth + 1)); }
+                    else if kind.is_file() { copy_file(&entry.path(), &root, &rel, &mut added, &mut errors); }
+                }
+            }
+        } else if path.is_file() {
+            copy_file(path, &root, &name, &mut added, &mut errors);
+        } else {
+            errors.push(format!("{name}: unsupported item"));
+        }
+    }
+
+    let mut result: serde_json::Value = serde_json::from_str(&files_list_json(""))
+        .unwrap_or_else(|_| serde_json::json!({ "entries": [] }));
+    result["status"] = serde_json::json!(format!("Added {added} file(s)"));
+    if !errors.is_empty() {
+        result["error"] = serde_json::json!(errors.join("; "));
+    }
+    result.to_string()
+}
+
 /// Save a file dropped into the drawer. Only a plain file name is accepted;
 /// nested or absolute paths cannot smuggle files outside the shared folder.
 fn files_save_json(payload: &str) -> String {
@@ -388,6 +465,7 @@ fn build_tab(
     let tab_assets = term_dir.clone();
     let dl_dir = downloads.clone();
     let lg_dir = logs.clone();
+    let drop_proxy = browser_proxy.clone();
     Ok(WebViewBuilder::new_with_web_context(context)
         .with_new_window_req_handler(|_url, _features| wry::NewWindowResponse::Allow)
         .with_initialization_script(SHADOW_TRACK_JS)
@@ -397,6 +475,16 @@ fn build_tab(
             serve_abterm(&tab_assets, &request)
         })
         .with_url(url)
+        // WebView2 replaces HTML5 drag/drop with this native hook, so OS files
+        // must be captured here and copied into the shared folder by the GUI.
+        .with_drag_drop_handler(move |event| {
+            if let DragDropEvent::Drop { paths, .. } = event {
+                let _ = drop_proxy.send_event(crate::ipc::UserEvent::FilesDropped {
+                    tab: index, paths,
+                });
+            }
+            true
+        })
         .with_on_page_load_handler(move |_event, loaded| {
             let _ = browser_proxy.send_event(crate::ipc::UserEvent::PageLoaded {
                 url: loaded, tab: index,
@@ -682,7 +770,7 @@ try {
   sr.querySelector('.x').addEventListener('click', function () { window.__toggleFiles(false); });
   window.__setFiles = function (data) {
     var z = sr.getElementById('z'), m = sr.getElementById('m');
-    m.textContent = data.path || data.error || '';
+    m.textContent = data.status || data.error || data.path || '';
     z.textContent = '';
     if (data.error) { m.textContent = data.error; return; }
     if (!data.entries.length) {
@@ -1133,6 +1221,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let mut active = 0usize;
+    let mut files_open = vec![false; tabs.len()];
     let mut titles = vec!["New Tab".to_string(), "New Tab".to_string(),
                           "New Tab".to_string(), "New Tab".to_string()];
     let mut urls = tab_urls.clone();
@@ -1503,10 +1592,15 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     if let crate::protocol::Command::FilesDrawer { open } = &cmd {
                         controller.log_command(&cmd, true);
-                        let js = match open {
-                            Some(true) => "window.__toggleFiles && window.__toggleFiles(true)",
-                            Some(false) => "window.__toggleFiles && window.__toggleFiles(false)",
-                            None => "window.__toggleFiles && window.__toggleFiles()",
+                        let now_open = match open {
+                            Some(value) => *value,
+                            None => !files_open[active],
+                        };
+                        files_open[active] = now_open;
+                        let js = if now_open {
+                            "window.__toggleFiles && window.__toggleFiles(true)"
+                        } else {
+                            "window.__toggleFiles && window.__toggleFiles(false)"
                         };
                         let _ = tabs[active].evaluate_script(js);
                         let _ = reply.send(crate::protocol::Response::Ok {
@@ -1824,6 +1918,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         "reload" => { let _ = tabs[target].reload(); }
                         "home" => { let _ = tabs[target].load_url(newtab_url); }
                         "files_toggle" => {
+                            files_open[target] = !files_open[target];
                             let _ = tabs[target].evaluate_script("window.__toggleFiles && window.__toggleFiles()");
                         }
                         "files_list" => {
@@ -1842,6 +1937,13 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         _ => {}
                     }
+                }
+                crate::ipc::UserEvent::FilesDropped { tab, paths } => {
+                    if tab >= tabs.len() || !files_open[tab] {
+                        return;
+                    }
+                    let js = files_import_json(&paths);
+                    let _ = tabs[tab].evaluate_script(&format!("window.__setFiles({js})"));
                 }
                 crate::ipc::UserEvent::PageLoaded { url, tab } => {
                     if tab == active { layout_cache.dirty = true; }
@@ -2282,7 +2384,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::navigation_url;
+    use super::{files_import_json, navigation_url};
 
     #[test]
     fn bare_host_gets_https() {
@@ -2300,6 +2402,22 @@ mod tests {
     #[test]
     fn empty_destination_is_rejected() {
         assert_eq!(navigation_url("  "), None);
+    }
+
+    #[test]
+    fn dropped_files_are_imported_into_shared_folder() {
+        let base = std::env::temp_dir().join("ab-dropped-test");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let src = base.join("a.txt");
+        std::fs::write(&src, "hello").unwrap();
+        std::env::set_var("AGENT_BROWSER_SHARED_DIR", base.join("shared"));
+        let json = files_import_json(&[src]);
+        std::env::remove_var("AGENT_BROWSER_SHARED_DIR");
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["status"], "Added 1 file(s)");
+        assert!(base.join("shared").join("a.txt").exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
