@@ -283,6 +283,96 @@ fn push_model_status(panel: &wry::WebView, model: &crate::local_model::LocalMode
     }
 }
 
+/// Files view data, resolved through the same sandbox as the MCP file tools.
+fn files_list_json(rel: &str) -> String {
+    let root = crate::mcp::shared_root();
+    if let Err(e) = fs::create_dir_all(&root) {
+        return serde_json::json!({ "error": format!("shared folder unavailable: {e}"), "entries": [] }).to_string();
+    }
+    let target = match crate::mcp::resolve_within(&root, rel) {
+        Ok(path) => path,
+        Err(e) => return serde_json::json!({ "error": e, "entries": [] }).to_string(),
+    };
+    let mut entries = Vec::new();
+    match fs::read_dir(&target) {
+        Ok(read) => {
+            for entry in read.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                let meta = entry.metadata().ok();
+                let dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+                entries.push(serde_json::json!({
+                    "name": name,
+                    "path": if rel.is_empty() { name } else { format!("{rel}/{name}") },
+                    "kind": if dir { "dir" } else { "file" },
+                    "size": meta.as_ref().map(|m| m.len()).unwrap_or(0),
+                }));
+            }
+        }
+        Err(e) => {
+            return serde_json::json!({ "error": format!("cannot list: {e}"), "entries": [] }).to_string();
+        }
+    }
+    entries.sort_by(|a, b| a["name"].as_str().unwrap_or("").cmp(b["name"].as_str().unwrap_or("")));
+    serde_json::json!({ "path": target.to_string_lossy(), "entries": entries }).to_string()
+}
+
+fn files_read_json(rel: &str) -> String {
+    let root = crate::mcp::shared_root();
+    let target = match crate::mcp::resolve_within(&root, rel) {
+        Ok(path) => path,
+        Err(e) => return serde_json::json!({ "error": e }).to_string(),
+    };
+    let size = match fs::metadata(&target).map(|m| m.len()) {
+        Ok(size) => size,
+        Err(e) => return serde_json::json!({ "error": format!("cannot read: {e}") }).to_string(),
+    };
+    if size > crate::mcp::MAX_SHARED_BYTES {
+        return serde_json::json!({ "error": "file too large (max 2 MB)" }).to_string();
+    }
+    match fs::read_to_string(&target) {
+        Ok(text) => serde_json::json!({ "path": rel, "size": size, "text": text }).to_string(),
+        Err(e) => serde_json::json!({
+            "error": format!("not a UTF-8 text file: {e}"),
+            "resolved": target.to_string_lossy(),
+        }).to_string(),
+    }
+}
+
+/// Save a file dropped into the drawer. Only a plain file name is accepted;
+/// nested or absolute paths cannot smuggle files outside the shared folder.
+fn files_save_json(payload: &str) -> String {
+    let parsed: serde_json::Value = match serde_json::from_str(payload) {
+        Ok(value) => value,
+        Err(_) => return serde_json::json!({ "error": "invalid drop payload" }).to_string(),
+    };
+    let name = parsed.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    let text = parsed.get("text").and_then(|v| v.as_str()).unwrap_or("");
+    if name.is_empty() || name.len() > 200
+        || name.contains('/') || name.contains('\\') || name.contains("..")
+    {
+        return serde_json::json!({ "error": "file name must be plain (no folders)" }).to_string();
+    }
+    if text.len() as u64 > crate::mcp::MAX_SHARED_BYTES {
+        return serde_json::json!({ "error": "file too large (max 2 MB)" }).to_string();
+    }
+    let root = crate::mcp::shared_root();
+    let target = match crate::mcp::resolve_within(&root, name) {
+        Ok(path) => path,
+        Err(e) => return serde_json::json!({ "error": e }).to_string(),
+    };
+    let tmp = target.with_extension(format!("tmp-{}", std::process::id()));
+    if let Err(e) = fs::write(&tmp, text) {
+        return serde_json::json!({ "error": format!("save failed: {e}") }).to_string();
+    }
+    if target.exists() {
+        let _ = fs::remove_file(&target);
+    }
+    if let Err(e) = fs::rename(&tmp, &target) {
+        return serde_json::json!({ "error": format!("finalize failed: {e}") }).to_string();
+    }
+    files_list_json("")
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_tab(
     context: &mut WebContext,
@@ -552,6 +642,96 @@ try {
 try { window.addEventListener('scroll', function () {
   window.chrome.webview.postMessage(JSON.stringify({ type: 'layout_changed' }));
 }, true); } catch (e) {}
+// Shared-files drawer: lives inside the page panel, not in a tab. Shadow DOM
+// keeps its styling independent of whatever site is loaded.
+function __abInitFilesDrawer() {
+try {
+  var host = document.createElement('div');
+  host.id = '__abFilesDrawer';
+  host.style.cssText = 'position:fixed;top:0;right:0;width:330px;max-width:90vw;height:100%;z-index:2147483000;display:none;';
+  var sr = host.attachShadow({ mode: 'open' });
+  sr.innerHTML = '<style>' +
+    ':host{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;font-size:12px;}' +
+    '.d{height:100%;display:flex;flex-direction:column;background:#1e1e1e;color:#f5f5f7;border-left:1px solid #3a3a3c;box-shadow:-10px 0 30px rgba(0,0,0,.45);}' +
+    '.h{display:flex;align-items:center;gap:8px;padding:12px;border-bottom:1px solid #3a3a3c;}' +
+    '.h b{font-size:13px;font-weight:600;flex:1;}' +
+    '.h button{min-height:28px;padding:0 8px;background:#2c2c2e;color:#f5f5f7;border:1px solid #3a3a3c;border-radius:6px;cursor:pointer;}' +
+    '.h button:focus-visible,.f:focus-visible{outline:2px solid #0a84ff;outline-offset:2px;}' +
+    '.m{color:#98989d;font-size:10px;padding:6px 12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}' +
+    '.z{flex:1;min-height:0;overflow:auto;padding:4px;}' +
+    '.f{display:flex;gap:8px;align-items:center;width:100%;padding:8px;text-align:left;background:transparent;color:#f5f5f7;border:1px solid transparent;border-radius:6px;cursor:pointer;font-size:12px;}' +
+    '.f:hover{background:#242426;border-color:#3a3a3c;}' +
+    '.f .k{color:#0a84ff;width:14px;font-family:monospace;}' +
+    '.p{height:45%;min-height:120px;border-top:1px solid #3a3a3c;display:flex;flex-direction:column;}' +
+    '.p .t{font-size:10px;text-transform:uppercase;letter-spacing:.1em;color:#98989d;padding:8px 12px;}' +
+    '.p pre{flex:1;overflow:auto;margin:0;padding:0 12px 12px;white-space:pre-wrap;word-break:break-word;font-family:Consolas,monospace;font-size:11px;}' +
+    '.drop{margin:8px 12px 12px;padding:16px;text-align:center;color:#98989d;border:1px dashed #545458;border-radius:8px;}' +
+    '.drop.over{border-color:#0a84ff;color:#0a84ff;background:rgba(10,132,255,.08);}' +
+    '@media(prefers-reduced-motion:reduce){*{transition:none!important;}}' +
+    '</style><div class="d"><div class="h"><b>Shared files</b><button class="x" aria-label="Close shared files">Close</button></div>' +
+    '<div class="m" id="m">Loading…</div><div class="z" id="z"></div><pre id="p" class="p" style="margin:0;border:0;border-top:1px solid #3a3a3c;padding:12px;flex:none;height:35%;box-sizing:border-box;width:100%;color:#f5f5f7">Select a text file to preview it here.</pre>' +
+    '<div class="drop" id="drop">Drop text files here to add them to the shared folder</div></div>';
+  (document.body || document.documentElement).appendChild(host);
+  function post(t, v) { window.chrome.webview.postMessage(JSON.stringify({ type: t, value: v || '' })); }
+  var shown = false;
+  window.__toggleFiles = function (force) {
+    shown = typeof force === 'boolean' ? force : !shown;
+    host.style.display = shown ? 'block' : 'none';
+    if (shown) post('files_list', '');
+  };
+  sr.querySelector('.x').addEventListener('click', function () { window.__toggleFiles(false); });
+  window.__setFiles = function (data) {
+    var z = sr.getElementById('z'), m = sr.getElementById('m');
+    m.textContent = data.path || data.error || '';
+    z.textContent = '';
+    if (data.error) { m.textContent = data.error; return; }
+    if (!data.entries.length) {
+      var e = document.createElement('div'); e.className = 'm';
+      e.textContent = 'Folder is empty. Drop a text file below.';
+      z.appendChild(e); return;
+    }
+    data.entries.forEach(function (entry) {
+      var b = document.createElement('button'); b.className = 'f'; b.type = 'button';
+      b.setAttribute('aria-label', (entry.kind === 'dir' ? 'Folder ' : 'File ') + entry.name);
+      var k = document.createElement('span'); k.className = 'k'; k.textContent = entry.kind === 'dir' ? '▸' : '·';
+      var n = document.createElement('span'); n.textContent = entry.name;
+      b.appendChild(k); b.appendChild(n);
+      b.addEventListener('click', function () {
+        if (entry.kind === 'dir') post('files_list', entry.path);
+        else post('files_read', entry.path);
+      });
+      z.appendChild(b);
+    });
+  };
+  window.__setFilePreview = function (data) {
+    var p = sr.getElementById('p');
+    p.textContent = data.error ? data.error : data.text;
+    p.scrollTop = 0;
+  };
+  var drop = sr.getElementById('drop');
+  drop.addEventListener('dragover', function (e) { e.preventDefault(); drop.classList.add('over'); });
+  drop.addEventListener('dragleave', function () { drop.classList.remove('over'); });
+  drop.addEventListener('drop', function (e) {
+    e.preventDefault(); drop.classList.remove('over');
+    var files = e.dataTransfer.files;
+    for (var i = 0; i < files.length; i++) {
+      (function (file) {
+        if (file.size > 2 * 1024 * 1024) { sr.getElementById('m').textContent = 'File too large (max 2 MB)'; return; }
+        var reader = new FileReader();
+        reader.onload = function (evt) {
+          post('files_drop', JSON.stringify({ name: file.name, text: String(evt.target.result) }));
+        };
+        reader.readAsText(file);
+      })(files[i]);
+    }
+  });
+} catch (e) {}
+}
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', __abInitFilesDrawer);
+} else {
+  __abInitFilesDrawer();
+}
 })();"#;
 
 /// OpenCode may resolve relative MCP commands/cwd against the workspace
@@ -784,6 +964,11 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                     Some("model_toggle") => {
                         let _ = term_proxy_ipc.send_event(crate::ipc::UserEvent::ModelAction {
                             kind: "model_toggle".into(), value: None,
+                        });
+                    }
+                    Some("files_toggle") => {
+                        let _ = term_proxy_ipc.send_event(crate::ipc::UserEvent::BrowserAction {
+                            kind: "files_toggle".into(), value: None, tab: None,
                         });
                     }
                     Some("update_check") => {
@@ -1316,6 +1501,19 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         return;
                     }
+                    if let crate::protocol::Command::FilesDrawer { open } = &cmd {
+                        controller.log_command(&cmd, true);
+                        let js = match open {
+                            Some(true) => "window.__toggleFiles && window.__toggleFiles(true)",
+                            Some(false) => "window.__toggleFiles && window.__toggleFiles(false)",
+                            None => "window.__toggleFiles && window.__toggleFiles()",
+                        };
+                        let _ = tabs[active].evaluate_script(js);
+                        let _ = reply.send(crate::protocol::Response::Ok {
+                            message: "shared files drawer toggled".into(),
+                        });
+                        return;
+                    }
                     if let crate::protocol::Command::HoverId { id } = &cmd {
                         let stale = layout_cache.dirty
                             || layout_cache.tab != active
@@ -1625,6 +1823,23 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         "forward" => { let _ = tabs[target].go_forward(); }
                         "reload" => { let _ = tabs[target].reload(); }
                         "home" => { let _ = tabs[target].load_url(newtab_url); }
+                        "files_toggle" => {
+                            let _ = tabs[target].evaluate_script("window.__toggleFiles && window.__toggleFiles()");
+                        }
+                        "files_list" => {
+                            let rel = value.unwrap_or_default();
+                            let js = files_list_json(&rel);
+                            let _ = tabs[target].evaluate_script(&format!("window.__setFiles({js})"));
+                        }
+                        "files_read" => {
+                            let rel = value.unwrap_or_default();
+                            let js = files_read_json(&rel);
+                            let _ = tabs[target].evaluate_script(&format!("window.__setFilePreview({js})"));
+                        }
+                        "files_drop" => {
+                            let js = files_save_json(&value.unwrap_or_default());
+                            let _ = tabs[target].evaluate_script(&format!("window.__setFiles({js})"));
+                        }
                         _ => {}
                     }
                 }

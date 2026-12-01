@@ -89,6 +89,8 @@ pub enum Command {
     DomClick { id: String },
     /// Read back the focused element after typing; reports focus_not_acquired.
     VerifyText { text: String },
+    /// Toggle the shared-files drawer over the active page.
+    FilesDrawer { open: Option<bool> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

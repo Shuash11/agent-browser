@@ -8,8 +8,87 @@ use rmcp::{
     ErrorData as McpError, ServiceExt,
 };
 use serde::Deserialize;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
 
 use crate::ipc;
+
+/// Shared files live in the user profile, never inside the install directory
+/// so an update cannot overwrite them. Override with AGENT_BROWSER_SHARED_DIR.
+pub(crate) const MAX_SHARED_BYTES: u64 = 2 * 1024 * 1024;
+
+pub(crate) fn shared_root() -> PathBuf {
+    if let Ok(dir) = std::env::var("AGENT_BROWSER_SHARED_DIR") {
+        if !dir.trim().is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .unwrap_or_else(|_| ".".to_string());
+    PathBuf::from(home).join("Agent Browser").join("shared")
+}
+
+/// Windows canonicalize() returns `\\?\C:\...`; strip that prefix so paths
+/// can be compared with the plain paths OpenCode and scripts use.
+fn strip_verbatim(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix("\\\\?\\") {
+        PathBuf::from(rest)
+    } else {
+        path
+    }
+}
+
+/// Canonicalize as far as exists, then append the remaining components. This
+/// lets a write create a new nested folder while still detecting symlink or
+/// `..` escapes.
+fn canonicalize_loose(path: &Path) -> PathBuf {
+    if let Ok(found) = fs::canonicalize(path) {
+        return strip_verbatim(found);
+    }
+    let mut missing: Vec<std::ffi::OsString> = Vec::new();
+    let mut current = path;
+    let base = loop {
+        if let Ok(found) = fs::canonicalize(current) {
+            break strip_verbatim(found);
+        }
+        if let Some(name) = current.file_name() {
+            missing.push(name.to_os_string());
+        }
+        match current.parent() {
+            Some(parent) => current = parent,
+            None => return path.to_path_buf(),
+        }
+    };
+    let mut result = base;
+    for name in missing.iter().rev() {
+        result.push(name);
+    }
+    result
+}
+
+/// Resolve a user-supplied relative path inside the shared root. Absolute
+/// paths, `..`, and symlinks that leave the folder are rejected.
+pub(crate) fn resolve_within(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    if rel.trim().is_empty() {
+        return Ok(canonicalize_loose(root));
+    }
+    let path = Path::new(rel);
+    if path.is_absolute()
+        || path.components().any(|c| {
+            matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_))
+        })
+    {
+        return Err("path must stay inside the shared folder".to_string());
+    }
+    let root_norm = canonicalize_loose(root);
+    let resolved = canonicalize_loose(&root.join(path));
+    if !resolved.starts_with(&root_norm) || resolved == root_norm {
+        return Err("path escapes the shared folder".to_string());
+    }
+    Ok(resolved)
+}
 use crate::protocol::{Command, MouseButton, Response};
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -35,6 +114,26 @@ pub struct ClickParams {
     /// "screen" (default) or "page". Page coords come from browser_layout's
     /// page_x/page_y or browser_screenshot; screen coords come from sx/sy.
     pub space: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FilesDrawerParams {
+    /// true opens, false closes, omitted toggles.
+    pub open: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SharedPathParams {
+    /// Path relative to the shared folder; empty means the folder itself.
+    pub path: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SharedWriteParams {
+    /// Path relative to the shared folder (directories are created).
+    pub path: String,
+    /// UTF-8 text to write (max 2 MB).
+    pub text: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -195,6 +294,11 @@ fn help_json(filter: Option<&str>) -> String {
         ("browser_help", "Show this reference; filter by tool name.", "{\"tool\":\"browser_click_id\"}"),
         ("browser_scroll", "Scroll at a point (dy>0 down).", "{\"x\":800,\"y\":400,\"dx\":0,\"dy\":300}"),
         ("browser_act", "Run a validated browser sequence in one call.", "{\"steps\":[{\"op\":\"navigate\",\"url\":\"https://example.com\"},{\"op\":\"text\"}]}"),
+        ("browser_files", "Toggle the shared-files drawer over the page.", "{\"open\":true}"),
+        ("browser_shared_dir", "Show the shared files folder (user profile).", "{}"),
+        ("browser_shared_list", "List shared files.", "{\"path\":\"notes\"}"),
+        ("browser_shared_read", "Read shared UTF-8 text.", "{\"path\":\"notes/a.txt\"}"),
+        ("browser_shared_write", "Write shared UTF-8 text.", "{\"path\":\"a.txt\",\"text\":\"hello\"}"),
     ];
     let selected: Vec<serde_json::Value> = entries
         .iter()
@@ -209,7 +313,8 @@ fn help_json(filter: Option<&str>) -> String {
             "read -> browser_page_text, then browser_layout",
             "click -> browser_click_id {id}; if id rejected, browser_layout {refresh:true}",
             "hover -> browser_hover {id}, then browser_click_id on the revealed menu",
-            "fill -> browser_type_id {id,text}, then browser_key {key:\"Enter\"}"
+            "fill -> browser_type_id {id,text}, then browser_key {key:\"Enter\"}",
+            "files -> browser_shared_dir, then browser_shared_list/read/write (sandboxed to the user-profile shared folder)"
         ],
         "tools": selected,
     }))
@@ -595,11 +700,110 @@ impl BrowserService {
         }
         Ok(json)
     }
+
+    #[tool(description = "Toggle the shared files drawer over the page. {\"open\":true}")]
+    async fn browser_files(
+        &self,
+        Parameters(p): Parameters<FilesDrawerParams>,
+    ) -> Result<String, McpError> {
+        pack(ipc::call(Command::FilesDrawer { open: p.open }).await)
+    }
+
+    #[tool(description = "Shared files folder in the user profile. {}")]
+    async fn browser_shared_dir(&self) -> Result<String, McpError> {
+        let root = shared_root();
+        fs::create_dir_all(&root)
+            .map_err(|e| McpError::internal_error(format!("shared folder unavailable: {e}"), None))?;
+        Ok(serde_json::json!({
+            "path": root.to_string_lossy(),
+            "max_file_bytes": MAX_SHARED_BYTES,
+        })
+        .to_string())
+    }
+
+    #[tool(description = "List files in a shared folder path. {\"path\":\"notes\"}")]
+    async fn browser_shared_list(
+        &self,
+        Parameters(p): Parameters<SharedPathParams>,
+    ) -> Result<String, McpError> {
+        let root = shared_root();
+        fs::create_dir_all(&root)
+            .map_err(|e| McpError::internal_error(format!("shared folder unavailable: {e}"), None))?;
+        let target = resolve_within(&root, &p.path)
+            .map_err(|e| McpError::invalid_params(e, None))?;
+        let mut entries = Vec::new();
+        let read = fs::read_dir(&target)
+            .map_err(|e| McpError::invalid_params(format!("cannot list: {e}"), None))?;
+        for entry in read.flatten() {
+            let meta = entry.metadata().ok();
+            entries.push(serde_json::json!({
+                "name": entry.file_name().to_string_lossy(),
+                "kind": if meta.as_ref().map(|m| m.is_dir()).unwrap_or(false) { "dir" } else { "file" },
+                "size": meta.as_ref().map(|m| m.len()).unwrap_or(0),
+            }));
+        }
+        entries.sort_by(|a, b| a["name"].as_str().unwrap_or("").cmp(b["name"].as_str().unwrap_or("")));
+        Ok(serde_json::json!({ "path": p.path, "entries": entries }).to_string())
+    }
+
+    #[tool(description = "Read UTF-8 text from the shared folder. {\"path\":\"notes/a.txt\"}")]
+    async fn browser_shared_read(
+        &self,
+        Parameters(p): Parameters<SharedPathParams>,
+    ) -> Result<String, McpError> {
+        let root = shared_root();
+        let target = resolve_within(&root, &p.path)
+            .map_err(|e| McpError::invalid_params(e, None))?;
+        let bytes = fs::metadata(&target)
+            .map(|m| m.len())
+            .map_err(|e| McpError::invalid_params(format!("cannot read: {e}"), None))?;
+        if bytes > MAX_SHARED_BYTES {
+            return Err(McpError::invalid_params(
+                format!("file too large: {bytes} bytes (max {MAX_SHARED_BYTES})"), None,
+            ));
+        }
+        let text = fs::read_to_string(&target)
+            .map_err(|e| McpError::invalid_params(format!("not a UTF-8 text file: {e}"), None))?;
+        Ok(serde_json::json!({ "path": p.path, "bytes": bytes, "text": text }).to_string())
+    }
+
+    #[tool(description = "Write UTF-8 text into the shared folder. {\"path\":\"a.txt\",\"text\":\"hello\"}")]
+    async fn browser_shared_write(
+        &self,
+        Parameters(p): Parameters<SharedWriteParams>,
+    ) -> Result<String, McpError> {
+        let root = shared_root();
+        let target = resolve_within(&root, &p.path)
+            .map_err(|e| McpError::invalid_params(e, None))?;
+        if target == root {
+            return Err(McpError::invalid_params("a file name is required", None));
+        }
+        let bytes = p.text.len() as u64;
+        if bytes > MAX_SHARED_BYTES {
+            return Err(McpError::invalid_params(
+                format!("file too large: {bytes} bytes (max {MAX_SHARED_BYTES})"), None,
+            ));
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| McpError::internal_error(format!("cannot create folder: {e}"), None))?;
+        }
+        let tmp = target.with_extension(format!("tmp-{}", std::process::id()));
+        fs::write(&tmp, &p.text)
+            .map_err(|e| McpError::internal_error(format!("write failed: {e}"), None))?;
+        if target.exists() {
+            let _ = fs::remove_file(&target);
+        }
+        fs::rename(&tmp, &target)
+            .map_err(|e| McpError::internal_error(format!("finalize failed: {e}"), None))?;
+        Ok(serde_json::json!({ "path": p.path, "bytes": bytes, "written": true }).to_string())
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{help_json, url_encode};
+    use super::{help_json, resolve_within, url_encode};
+    use std::path::Path;
 
     #[test]
     fn query_encoding_is_stable() {
@@ -610,7 +814,17 @@ mod tests {
     fn help_lists_every_tool() {
         let value: serde_json::Value = serde_json::from_str(&help_json(None)).unwrap();
         let tools = value.get("tools").and_then(|v| v.as_array()).unwrap();
-        assert_eq!(tools.len(), 33);
+        assert_eq!(tools.len(), 38);
+    }
+
+    #[test]
+    fn shared_paths_stay_inside_root() {
+        let root = Path::new("C:/temp/shared");
+        assert!(resolve_within(root, "notes/a.txt").is_ok());
+        assert!(resolve_within(root, "").is_ok());
+        assert!(resolve_within(root, "../secret.txt").is_err());
+        assert!(resolve_within(root, "C:/Windows/system.ini").is_err());
+        assert!(resolve_within(root, "a/../../b").is_err());
     }
 }
 

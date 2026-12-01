@@ -27,6 +27,7 @@ Use the MCP tools provided by the `agent-browser` server:
 - `browser_list_tabs`, `browser_focus_tab`, `browser_close_tab {index}` — switch or close tabs, including the last one.
 - `browser_policy {reload?}` — read the autonomy policy; use `reload:true` after the user edits the file. `browser_focus` — bring the window forward if input lands elsewhere.
 - `browser_model_status`, `browser_model_load {path}`, `browser_model_use {provider}`, `browser_model_stop` — local GGUF hosting and cloud/local provider switching. The user opens the panel with "+ Model".
+- `browser_shared_dir` / `browser_shared_list {path}` / `browser_shared_read {path}` / `browser_shared_write {path,text}` — a sandboxed shared-files area at `%USERPROFILE%\Agent Browser\shared`. Use it for notes, drafts, and downloads you want to exchange with the user; paths are relative, `..` and absolute paths are refused, max 2 MB per file, never store credentials there.
 - `visual-observer` MCP tools (`observer_*`) — read desktop-level state/events from the independent Visual Observer service; it never clicks or types. Start it with `start-visual-observer.cmd` and grant consent first.
 - `browser_dock` — dock the terminal left or bottom when the user asks
 - `browser_screenshot` — capture the page viewport to a PNG path. Use **only** to verify visual state or for canvas/images/rendering problems; do not use it just to locate buttons or read text. Screenshots cost far more tokens than text.
@@ -45,7 +46,8 @@ Do not invent strategies. Use these fixed recipes:
 8. **Tabs:** the tab bar is horizontal at the top. To "click" a tab, use `browser_focus_tab {"index":N}` (0-based, left to right); `browser_list_tabs` shows current tabs. The overflow menu holds tabs that don't fit.
 9. **Batch to save time:** use one Code Mode `execute` call for several independent reads, and `browser_act {"steps":[...]}` for a short sequential browser sequence. Fewer tool calls means fewer model turns.
 10. **Observer → action:** the observer is desktop-UIA only — it cannot see Agent Browser page content, so use `browser_layout` for in-page work. `observer_get_actionable_elements` drops stale entries and says `scope: desktop_uia_only`; `observer_get_current_state` may list stale elements — ignore them. For one-call planning, call `observer_plan_action {"goal":"click Continue"}` — it refreshes observation and returns `{tool,args,verified_region}`; execute the returned tool yourself (the observer never clicks). UIA elements use `browser_click {x,y}`, harness DOM elements use `browser_click_id`. Never treat a UIA ID as a layout ID. To verify an action: call `observer_mark_action_baseline {region:[x,y,w,h]}` BEFORE acting, then `observer_verify_action {region:[x,y,w,h]}` after; check `region_diff.changed_ratio`.
-11. **Never** type a credential. That is the one hard block.
+11. **Shared files:** call `browser_shared_dir {}` once to learn the folder path, then `browser_shared_list/read/write` with relative paths. Tell the user the path when you save a file. The user opens the **Files** button in the terminal header to show a drawer over the right page panel; they can drag text files into it to add them to the shared folder, or click a listed file to preview it in-app (no popup, no new tab). You can show/hide it with `browser_files {"open":true|false}`.
+12. **Never** type a credential. That is the one hard block.
 
 ## Policy-driven scope rules
 

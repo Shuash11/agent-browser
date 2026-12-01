@@ -2,6 +2,10 @@
 
 A local Windows desktop app with an **embedded OpenCode terminal** (xterm.js + ConPTY) and a page WebView. OpenCode controls the page through MCP over stdio. You sign in yourself; the agent acts on web pages and can reach OS coordinates when `allow_outside_viewport` is enabled (the default), but terminal chrome is excluded.
 
+## Shared files drawer
+
+Click **Files** in the terminal header to open a drawer over the right page panel. It lists `%USERPROFILE%\Agent Browser\shared`, previews UTF-8 text files in-app, and accepts dragged text files (max 2 MB) — no external app, popup, or new tab. The agent uses the `browser_shared_*` MCP tools on the same sandboxed folder; paths outside it are refused, and `browser_files {open:true}` shows or hides the drawer for the user.
+
 ## Layout
 
 - Terminal panel docks **left** (default, 540 px) or **bottom** (half height).
@@ -48,10 +52,11 @@ Verified on Rust 1.99.1 / Windows 11 / WebView2 157.
    - `browser_model_status`, `browser_model_load {path}`, `browser_model_use {provider}`, `browser_model_stop` — host a local GGUF and switch OpenCode between local and cloud.
    - `browser_search {query,engine?}` — URL-encoded web search (one call). `browser_hover {id}` — hover an element and refresh layout. `browser_help {tool?}` — usage recipes and JSON examples.
    - `browser_act {steps}` — run a short validated browser sequence in one MCP call (fewer model turns). Code Mode `execute` can batch independent reads.
+    - `browser_shared_dir`, `browser_shared_list {path}`, `browser_shared_read {path}`, `browser_shared_write {path,text}` — sandboxed files at `%USERPROFILE%\Agent Browser\shared` for exchanging notes and results with the agent. Paths are relative; `..`/absolute paths are refused and files are capped at 2 MB. Do not store credentials there.
 
 ## Operator recipe
 
-`AGENTS.md` contains a fixed recipe for search, read, click, stale IDs, hover, and form filling — follow it instead of inventing a strategy. ID-based clicks are DOM-targeted (they do not move your cursor); coordinate clicks still use the real cursor for canvas/drag cases. Call `browser_help {"tool":"..."}` any time to get the exact JSON shape for a tool. All 33 tools remain available; there is no reduced-tool default.
+`AGENTS.md` contains a fixed recipe for search, read, click, stale IDs, hover, and form filling — follow it instead of inventing a strategy. ID-based clicks are DOM-targeted (they do not move your cursor); coordinate clicks still use the real cursor for canvas/drag cases. Call `browser_help {"tool":"..."}` any time to get the exact JSON shape for a tool. All 38 tools remain available; there is no reduced-tool default.
 
 ## Local model (confidential work)
 

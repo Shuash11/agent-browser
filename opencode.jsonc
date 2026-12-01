@@ -247,6 +247,31 @@
       "effect": "allow"
     },
     {
+      "action": "agent_browser_browser_files",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "agent_browser_browser_shared_dir",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "agent_browser_browser_shared_list",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "agent_browser_browser_shared_read",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "agent_browser_browser_shared_write",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
       "action": "visual_observer_observer_get_current_state",
       "resource": "*",
       "effect": "allow"
