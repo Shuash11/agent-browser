@@ -389,6 +389,11 @@
       "action": "agent_browser_browser_fill",
       "resource": "*",
       "effect": "allow"
+    },
+    {
+      "action": "visual_observer_observer_get_visual_regions",
+      "resource": "*",
+      "effect": "allow"
     }
   ]
 }

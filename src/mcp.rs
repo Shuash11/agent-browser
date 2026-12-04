@@ -291,7 +291,7 @@ fn help_json(filter: Option<&str>) -> String {
         ("browser_scroll_into_view", "Scroll to text into centre view.", "{\"text\":\"Submit\"}"),
         ("browser_move", "Move the real mouse to a screen point.", "{\"x\":800,\"y\":400}"),
         ("browser_click", "Click a screen point.", "{\"x\":800,\"y\":400,\"button\":\"left\"}"),
-        ("browser_type", "Type into the focused field.", "{\"text\":\"hello\"}"),
+        ("browser_type", "DOM-fill the focused textbox (handles contenteditable).", "{\"text\":\"hello\"}"),
         ("browser_key", "Press a key or chord.", "{\"key\":\"Enter\"}"),
         ("browser_get_viewport", "Get the page rectangle.", "{}"),
         ("browser_screenshot", "Save a PNG of the page.", "{\"path\":\"C:\\\\temp\\\\page.png\"}"),
@@ -346,16 +346,6 @@ async fn ensure_fresh_layout() -> Result<(), McpError> {
         let _ = pack(ipc::call(Command::Layout { refresh: true }).await)?;
     }
     Ok(())
-}
-
-/// Type, then read the focused element back so a synthetic-click focus
-/// failure cannot be reported as success.
-async fn type_and_verify(text: String) -> Result<String, McpError> {
-    let typed = pack(ipc::call(Command::Type { text: text.clone() }).await)?;
-    if typed.contains("\"status\":\"error\"") {
-        return Ok(typed);
-    }
-    pack(ipc::call(Command::VerifyText { text }).await)
 }
 
 fn pack(r: Result<Response, String>) -> Result<String, McpError> {
@@ -428,12 +418,14 @@ impl BrowserService {
         pack(ipc::call(Command::Scroll { x: p.x, y: p.y, dx: p.dx, dy: p.dy }).await)
     }
 
-    #[tool(description = "Type into focused field. {\"text\":\"hello\"}")]
+    #[tool(description = "Type into the focused textbox via DOM fill (handles contenteditable). {\"text\":\"hello\"}")]
     async fn browser_type(
         &self,
         Parameters(p): Parameters<TextParams>,
     ) -> Result<String, McpError> {
-        type_and_verify(p.text).await
+        pack(ipc::call(Command::DomFill {
+            id: None, target: None, text: p.text,
+        }).await)
     }
 
     #[tool(description = "Press key or chord. {\"key\":\"Ctrl+C\"}")]

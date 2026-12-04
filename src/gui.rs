@@ -577,8 +577,11 @@ pub fn dom_fill_js(index: Option<usize>, target: &str, text: &str) -> String {
          var els=Array.prototype.slice.call(document.querySelectorAll(sel));\
          var pick=null;\
          if(idx!==null){{pick=els[idx]||null;}}\
-         else{{var q=target.toLowerCase();\
-           for(var i=0;i<els.length;i++){{var e=els[i];\
+         else{{var a=document.activeElement;\
+           if(a&&(a.isContentEditable||a.tagName==='INPUT'||a.tagName==='TEXTAREA')\
+             &&els.indexOf(a)>=0){{pick=a;}}\
+           var q=target.toLowerCase();\
+           for(var i=0;i<els.length&&!pick;i++){{var e=els[i];\
              var meta=((e.placeholder||'')+' '+(e.getAttribute('aria-label')||'')+' '+\
              (e.id||'')+' '+(e.name||'')+' '+(e.innerText||'').slice(0,40)).toLowerCase();\
              if(!q||meta.indexOf(q)>=0){{pick=e;break;}}}}}}\
