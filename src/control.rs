@@ -232,6 +232,7 @@ impl Controller {
             Command::HoverId { .. } => "hover_id",
             Command::ResolveId { .. } => "resolve_id",
             Command::DomClick { .. } => "dom_click",
+            Command::DomFill { .. } => "dom_fill",
             Command::VerifyText { .. } => "verify_text",
             Command::FilesDrawer { .. } => "files_drawer",
         };
@@ -457,7 +458,8 @@ impl Controller {
             | Command::Reload | Command::GetPolicy { .. }
             | Command::ModelStatus | Command::ModelLoad { .. } | Command::ModelUse { .. }
             | Command::ModelStop | Command::HoverId { .. } | Command::ResolveId { .. }
-            | Command::VerifyText { .. } | Command::FilesDrawer { .. } => Response::Error {
+            | Command::VerifyText { .. } | Command::FilesDrawer { .. }
+            | Command::DomFill { .. } => Response::Error {
                 message: "command must be handled by the GUI event loop".into(),
             },
         };

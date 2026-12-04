@@ -331,11 +331,26 @@ fn files_read_json(rel: &str) -> String {
         return serde_json::json!({ "error": "file too large (max 2 MB)" }).to_string();
     }
     match fs::read_to_string(&target) {
-        Ok(text) => serde_json::json!({ "path": rel, "size": size, "text": text }).to_string(),
-        Err(e) => serde_json::json!({
-            "error": format!("not a UTF-8 text file: {e}"),
-            "resolved": target.to_string_lossy(),
-        }).to_string(),
+        Ok(text) => {
+            let file_url = Url::from_file_path(&target)
+                .map(|u| u.to_string())
+                .unwrap_or_default();
+            serde_json::json!({ "path": rel, "size": size, "text": text, "file_url": file_url }).to_string()
+        }
+        Err(e) => {
+            let reason = if e.kind() == std::io::ErrorKind::PermissionDenied {
+                "the file is locked by another app; close it and retry"
+            } else if e.kind() == std::io::ErrorKind::InvalidData {
+                "preview shows text only — the file itself imported fine"
+            } else {
+                "preview unavailable"
+            };
+            serde_json::json!({
+                "error": reason,
+                "resolved": target.to_string_lossy(),
+                "size": size,
+            }).to_string()
+        }
     }
 }
 
@@ -542,6 +557,52 @@ pub fn dom_click_js(index: usize) -> String {
          catch(e){{t.focus();}}}}}}catch(e){{}}\
          t.click();var focused=document.activeElement===t||t.contains(document.activeElement);\
          return JSON.stringify({{ok:true,focused:focused,editable:!!t.isContentEditable}});}})()"
+    )
+}
+
+/// Fill a textbox in one page-side operation. Handles input, textarea, and
+/// contenteditable (including role=textbox divs), scrolls offscreen fields
+/// into view, focuses them, dispatches real input/change events so frameworks
+/// observe the edit, and verifies the inserted text on that exact element.
+pub fn dom_fill_js(index: Option<usize>, target: &str, text: &str) -> String {
+    let idx = match index {
+        Some(i) => i.to_string(),
+        None => "null".into(),
+    };
+    let needle = serde_json::to_string(target).unwrap_or_else(|_| "\"\"".into());
+    let value = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into());
+    format!(
+        "(function(){{var idx={idx},target={needle},text={value};\
+         var sel='input:not([type=password]),textarea,[contenteditable=true],div[role=textbox]';\
+         var els=Array.prototype.slice.call(document.querySelectorAll(sel));\
+         var pick=null;\
+         if(idx!==null){{pick=els[idx]||null;}}\
+         else{{var q=target.toLowerCase();\
+           for(var i=0;i<els.length;i++){{var e=els[i];\
+             var meta=((e.placeholder||'')+' '+(e.getAttribute('aria-label')||'')+' '+\
+             (e.id||'')+' '+(e.name||'')+' '+(e.innerText||'').slice(0,40)).toLowerCase();\
+             if(!q||meta.indexOf(q)>=0){{pick=e;break;}}}}}}\
+         if(!pick)return JSON.stringify({{ok:false,error:'no matching textbox'}});\
+         var rect=pick.getBoundingClientRect();\
+         if(rect.top<0||rect.bottom>window.innerHeight||rect.width<2||rect.height<2){{try{{pick.scrollIntoView({{block:'center'}});}}catch(e){{}}}}\
+         try{{pick.focus({{preventScroll:true}});}}catch(e){{try{{pick.focus();}}catch(e2){{}}}}\
+         var editable=!!pick.isContentEditable||pick.getAttribute('contenteditable')==='true';\
+         var inserted=false;\
+         if(editable){{var s=window.getSelection();var r=document.createRange();\
+           r.selectNodeContents(pick);r.collapse(false);if(s){{s.removeAllRanges();s.addRange(r);}}\
+           try{{inserted=!!document.execCommand('insertText',false,text);}}catch(e){{}}\
+           if(!inserted){{pick.textContent=(pick.textContent||'')+text;\
+             try{{pick.dispatchEvent(new InputEvent('input',{{bubbles:true,data:text,inputType:'insertText'}}));}}catch(e){{}}\
+             inserted=true;}}}}\
+         else{{var proto=pick.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;\
+           var setter=Object.getOwnPropertyDescriptor(proto,'value');\
+           var old=String(pick.value||'');\
+           if(setter&&setter.set){{setter.set.call(pick,old+text);}}else{{pick.value=old+text;}}\
+           try{{pick.dispatchEvent(new Event('input',{{bubbles:true}}));pick.dispatchEvent(new Event('change',{{bubbles:true}}));}}catch(e){{}}\
+           inserted=true;}}\
+         var back=editable?String(pick.textContent||''):String(pick.value||'');\
+         return JSON.stringify({{ok:inserted&&back.indexOf(text)>=0,focused:document.activeElement===pick||pick.contains(document.activeElement),\
+           editable:editable,length:back.length,scrolled:rect.top<0||rect.bottom>window.innerHeight}});}})()"
     )
 }
 
@@ -757,7 +818,11 @@ try {
     '.drop.over{border-color:#0a84ff;color:#0a84ff;background:rgba(10,132,255,.08);}' +
     '@media(prefers-reduced-motion:reduce){*{transition:none!important;}}' +
     '</style><div class="d"><div class="h"><b>Shared files</b><button class="x" aria-label="Close shared files">Close</button></div>' +
-    '<div class="m" id="m">Loading…</div><div class="z" id="z"></div><pre id="p" class="p" style="margin:0;border:0;border-top:1px solid #3a3a3c;padding:12px;flex:none;height:35%;box-sizing:border-box;width:100%;color:#f5f5f7">Select a text file to preview it here.</pre>' +
+    '<div class="m" id="m">Loading…</div><div class="z" id="z"></div>' +
+    '<div class="p" style="border-top:1px solid #3a3a3c;height:35%;display:flex;flex-direction:column;">' +
+    '<div style="display:flex;align-items:center;gap:8px;padding:6px 12px;"><span id="pt" style="flex:1;color:#98989d;font-size:10px;text-transform:uppercase;letter-spacing:.1em;">Preview</span>' +
+    '<button id="openPanel" style="display:none;min-height:24px;padding:0 8px;background:#2c2c2e;color:#0a84ff;border:1px solid #0a84ff;border-radius:6px;font-size:11px;cursor:pointer;">Open in panel</button></div>' +
+    '<pre id="p" style="flex:1;overflow:auto;margin:0;padding:0 12px 12px;white-space:pre-wrap;word-break:break-word;font-family:Consolas,monospace;font-size:11px;color:#f5f5f7;">Select a text file to preview it here.</pre></div>' +
     '<div class="drop" id="drop">Drop text files here to add them to the shared folder</div></div>';
   (document.body || document.documentElement).appendChild(host);
   function post(t, v) { window.chrome.webview.postMessage(JSON.stringify({ type: t, value: v || '' })); }
@@ -770,7 +835,7 @@ try {
   sr.querySelector('.x').addEventListener('click', function () { window.__toggleFiles(false); });
   window.__setFiles = function (data) {
     var z = sr.getElementById('z'), m = sr.getElementById('m');
-    m.textContent = data.status || data.error || data.path || '';
+    m.textContent = data.error || data.status || data.path || '';
     z.textContent = '';
     if (data.error) { m.textContent = data.error; return; }
     if (!data.entries.length) {
@@ -793,8 +858,21 @@ try {
   };
   window.__setFilePreview = function (data) {
     var p = sr.getElementById('p');
-    p.textContent = data.error ? data.error : data.text;
+    var pt = sr.getElementById('pt');
+    var openBtn = sr.getElementById('openPanel');
+    if (data.error) {
+      pt.textContent = 'Preview unavailable';
+      p.textContent = data.error;
+      openBtn.style.display = 'none';
+      return;
+    }
+    pt.textContent = 'Preview — ' + (data.path || '');
+    p.textContent = data.text;
     p.scrollTop = 0;
+    if (data.file_url) {
+      openBtn.style.display = 'inline-block';
+      openBtn.onclick = function () { post('navigate', data.file_url); };
+    } else { openBtn.style.display = 'none'; }
   };
   var drop = sr.getElementById('drop');
   drop.addEventListener('dragover', function (e) { e.preventDefault(); drop.classList.add('over'); });
@@ -1608,6 +1686,39 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         });
                         return;
                     }
+                    if let crate::protocol::Command::DomFill { id, target, text } = &cmd {
+                        let stale = layout_cache.dirty
+                            || layout_cache.tab != active
+                            || layout_cache.url != urls[active];
+                        let index = id.as_deref().and_then(|id| {
+                            id.strip_prefix('e').and_then(|s| s.parse::<usize>().ok())
+                                .map(|n| n.saturating_sub(1))
+                        });
+                        if id.is_some() && stale {
+                            let _ = reply.send(crate::protocol::Response::Error {
+                                message: "layout is stale; call browser_layout {refresh:true}".into(),
+                            });
+                            return;
+                        }
+                        let js = dom_fill_js(index, target.as_deref().unwrap_or(""), text);
+                        controller.log_command(&cmd, true);
+                        let slot = Arc::new(Mutex::new(Some(reply)));
+                        let slot_cb = slot.clone();
+                        if let Err(e) = tabs[active].evaluate_script_with_callback(&js, move |value| {
+                            if let Some(reply) = slot_cb.lock().unwrap().take() {
+                                let _ = reply.send(crate::protocol::Response::Text {
+                                    text: value.to_string(),
+                                });
+                            }
+                        }) {
+                            if let Some(reply) = slot.lock().unwrap().take() {
+                                let _ = reply.send(crate::protocol::Response::Error {
+                                    message: format!("DOM fill failed: {e}"),
+                                });
+                            }
+                        }
+                        return;
+                    }
                     if let crate::protocol::Command::HoverId { id } = &cmd {
                         let stale = layout_cache.dirty
                             || layout_cache.tab != active
@@ -1939,10 +2050,25 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 crate::ipc::UserEvent::FilesDropped { tab, paths } => {
-                    if tab >= tabs.len() || !files_open[tab] {
+                    if tab >= tabs.len() {
                         return;
                     }
+                    let log_line = format!("{}\n", serde_json::json!({
+                        "ts": std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis()).unwrap_or(0),
+                        "action": "files_dropped",
+                        "count": paths.len(),
+                    }));
+                    let _ = fs::OpenOptions::new().create(true).append(true)
+                        .open(logs.join("actions.jsonl"))
+                        .and_then(|mut f| std::io::Write::write_all(&mut f, log_line.as_bytes()));
                     let js = files_import_json(&paths);
+                    // Always show the drawer so a silent drop is impossible.
+                    if !files_open[tab] {
+                        files_open[tab] = true;
+                        let _ = tabs[tab].evaluate_script("window.__toggleFiles && window.__toggleFiles(true)");
+                    }
                     let _ = tabs[tab].evaluate_script(&format!("window.__setFiles({js})"));
                 }
                 crate::ipc::UserEvent::PageLoaded { url, tab } => {
@@ -2418,6 +2544,17 @@ mod tests {
         assert_eq!(parsed["status"], "Added 1 file(s)");
         assert!(base.join("shared").join("a.txt").exists());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn dom_fill_handles_contenteditable_and_inputs() {
+        let by_id = super::dom_fill_js(Some(2), "", "hello");
+        assert!(by_id.contains("execCommand('insertText'"));
+        assert!(by_id.contains("InputEvent"));
+        assert!(by_id.contains("scrollIntoView"));
+        let by_target = super::dom_fill_js(None, "Message", "hi");
+        assert!(by_target.contains("Message"));
+        assert!(by_target.contains("HTMLTextAreaElement.prototype"));
     }
 
     #[test]

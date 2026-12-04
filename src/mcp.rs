@@ -179,6 +179,16 @@ pub struct IdParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct FillParams {
+    /// Text to insert.
+    pub text: String,
+    /// Layout ID (eN) from browser_layout.
+    pub id: Option<String>,
+    /// Placeholder, aria-label, id, name or nearby text to find the field.
+    pub target: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct TypeIdParams {
     /// Element ID from browser_layout, e.g. e7.
     pub id: String,
@@ -263,7 +273,8 @@ fn help_json(filter: Option<&str>) -> String {
     let entries: &[(&str, &str, &str)] = &[
         ("browser_layout", "List interactive elements with IDs.", "{\"refresh\":false}"),
         ("browser_click_id", "DOM-click an element by ID (no cursor movement).", "{\"id\":\"e3\"}"),
-        ("browser_type_id", "DOM-click then type into an element by ID.", "{\"id\":\"e5\",\"text\":\"hello\"}"),
+        ("browser_type_id", "Fill an input or contenteditable by layout ID.", "{\"id\":\"e5\",\"text\":\"hello\"}"),
+        ("browser_fill", "Fill a textbox by placeholder/label; auto-scrolls into view.", "{\"target\":\"Message\",\"text\":\"hello\"}"),
         ("browser_page_text", "Read page title, URL and text.", "{}"),
         ("browser_page_elements", "Raw interactive element list.", "{}"),
         ("browser_hover", "Hover an element by ID and refresh layout.", "{\"id\":\"e4\"}"),
@@ -313,7 +324,7 @@ fn help_json(filter: Option<&str>) -> String {
             "read -> browser_page_text, then browser_layout",
             "click -> browser_click_id {id}; if id rejected, browser_layout {refresh:true}",
             "hover -> browser_hover {id}, then browser_click_id on the revealed menu",
-            "fill -> browser_type_id {id,text}, then browser_key {key:\"Enter\"}",
+            "fill -> browser_fill {target:\"Message\",text:\"...\"} or browser_type_id {id,text}; both handle contenteditable, then browser_key {key:\"Enter\"}",
             "files -> browser_shared_dir, then browser_shared_list/read/write (sandboxed to the user-profile shared folder)"
         ],
         "tools": selected,
@@ -477,17 +488,31 @@ impl BrowserService {
         pack(ipc::call(Command::DomClick { id: p.id }).await)
     }
 
-    #[tool(description = "Type into layout ID via DOM click, then type. {\"id\":\"e5\",\"text\":\"hello\"}")]
+    #[tool(description = "Fill a textbox or contenteditable by ID in one DOM call. {\"id\":\"e5\",\"text\":\"hello\"}")]
     async fn browser_type_id(
         &self,
         Parameters(p): Parameters<TypeIdParams>,
     ) -> Result<String, McpError> {
         ensure_fresh_layout().await?;
-        let clicked = pack(ipc::call(Command::DomClick { id: p.id }).await)?;
-        if clicked.contains("\"status\":\"error\"") {
-            return Ok(clicked);
+        pack(ipc::call(Command::DomFill {
+            id: Some(p.id), target: None, text: p.text,
+        }).await)
+    }
+
+    #[tool(description = "Fill a textbox/contenteditable by placeholder or label; scrolls it into view. {\"target\":\"Message\",\"text\":\"hello\"}")]
+    async fn browser_fill(
+        &self,
+        Parameters(p): Parameters<FillParams>,
+    ) -> Result<String, McpError> {
+        if p.id.is_none() && p.target.is_none() {
+            return Err(McpError::invalid_params("browser_fill needs id or target", None));
         }
-        type_and_verify(p.text).await
+        if p.id.is_some() {
+            ensure_fresh_layout().await?;
+        }
+        pack(ipc::call(Command::DomFill {
+            id: p.id, target: p.target, text: p.text,
+        }).await)
     }
 
     #[tool(description = "Read page title, URL and text. {}")]
@@ -648,12 +673,9 @@ impl BrowserService {
                         McpError::invalid_params("type_id needs text", None)
                     })?;
                     ensure_fresh_layout().await?;
-                    let clicked = pack(ipc::call(Command::DomClick { id }).await)?;
-                    if clicked.contains("\"status\":\"error\"") {
-                        Ok(clicked)
-                    } else {
-                        type_and_verify(text).await
-                    }
+                    pack(ipc::call(Command::DomFill {
+                        id: Some(id), target: None, text,
+                    }).await)
                 }
                 "key" => {
                     let key = step.key.clone().ok_or_else(|| {
@@ -814,7 +836,7 @@ mod tests {
     fn help_lists_every_tool() {
         let value: serde_json::Value = serde_json::from_str(&help_json(None)).unwrap();
         let tools = value.get("tools").and_then(|v| v.as_array()).unwrap();
-        assert_eq!(tools.len(), 38);
+        assert_eq!(tools.len(), 39);
     }
 
     #[test]

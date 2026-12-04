@@ -76,10 +76,10 @@
       "agent-browser": {
         "type": "local",
         "command": [
-          "./target/release/agent-browser.exe",
+          "C:/projects/workflow/video-agent-local-opencode-v2/video-agent-local/tools/agent-browser/target/release/agent-browser.exe",
           "mcp"
         ],
-        "cwd": ".",
+        "cwd": "C:/projects/workflow/video-agent-local-opencode-v2/video-agent-local/tools/agent-browser",
         "timeout": {
           "startup": 45000,
           "execution": 180000
@@ -89,9 +89,9 @@
         "type": "local",
         "command": [
           "python",
-          "./visual-observer/mcp_server.py"
+          "C:/projects/workflow/video-agent-local-opencode-v2/video-agent-local/tools/agent-browser/visual-observer/mcp_server.py"
         ],
-        "cwd": ".",
+        "cwd": "C:/projects/workflow/video-agent-local-opencode-v2/video-agent-local/tools/agent-browser",
         "timeout": {
           "startup": 15000,
           "execution": 30000
@@ -382,6 +382,11 @@
     },
     {
       "action": "visual_observer_observer_mark_action_baseline",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "agent_browser_browser_fill",
       "resource": "*",
       "effect": "allow"
     }

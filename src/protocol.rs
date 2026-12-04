@@ -87,6 +87,8 @@ pub enum Command {
     ResolveId { id: String, refresh: bool },
     /// Click a layout element directly in the DOM (no OS cursor movement).
     DomClick { id: String },
+    /// Fill a text input or contenteditable in the DOM with proper input events.
+    DomFill { id: Option<String>, target: Option<String>, text: String },
     /// Read back the focused element after typing; reports focus_not_acquired.
     VerifyText { text: String },
     /// Toggle the shared-files drawer over the active page.
