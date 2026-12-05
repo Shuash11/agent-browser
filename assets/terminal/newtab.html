@@ -40,9 +40,27 @@
     color:var(--text);
   }
   .chip:active { transform:translateY(0); }
-  .chip .icon { width:22px; height:22px; color:var(--accent); }
-  .chip span { font-size:11px; color:var(--muted); }
-  .chip:hover span { color:var(--text-2); }
+  .chip .tile {
+    width:34px; height:34px; border-radius:10px; flex:none;
+    display:flex; align-items:center; justify-content:center;
+    background:linear-gradient(180deg, var(--tint-bg), rgba(0,0,0,.18));
+    color:var(--tint);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.07), inset 0 0 0 1px var(--tint-line);
+    transition:transform var(--t), box-shadow var(--t);
+  }
+  .chip .icon { width:20px; height:20px; }
+  .chip:hover .tile { transform:scale(1.06); }
+  .chip span.label { font-size:11px; color:var(--muted); }
+  .chip:hover span.label { color:var(--text-2); }
+  .tint-pink   { --tint:#ff375f; --tint-bg:rgba(255,55,95,.14);   --tint-line:rgba(255,55,95,.22); }
+  .tint-red    { --tint:#ff453a; --tint-bg:rgba(255,69,58,.14);   --tint-line:rgba(255,69,58,.22); }
+  .tint-blue   { --tint:#0a84ff; --tint-bg:rgba(10,132,255,.14);  --tint-line:rgba(10,132,255,.24); }
+  .tint-purple { --tint:#bf5af2; --tint-bg:rgba(191,90,242,.14);  --tint-line:rgba(191,90,242,.24); }
+  .tint-silver { --tint:#c7c7cc; --tint-bg:rgba(199,199,204,.10); --tint-line:rgba(199,199,204,.18); }
+  .tint-teal   { --tint:#64d2ff; --tint-bg:rgba(100,210,255,.13); --tint-line:rgba(100,210,255,.22); }
+  .tint-orange { --tint:#ff9f0a; --tint-bg:rgba(255,159,10,.13);  --tint-line:rgba(255,159,10,.22); }
+  .tint-green  { --tint:#30d158; --tint-bg:rgba(48,209,88,.13);   --tint-line:rgba(48,209,88,.22); }
+  .tint-indigo { --tint:#5e5ce6; --tint-bg:rgba(94,92,230,.14);   --tint-line:rgba(94,92,230,.24); }
   .divider { width:min(560px, 90%); height:1px;
              background:linear-gradient(90deg, transparent, var(--line), transparent);
              margin:var(--space-4) 0 var(--space-3); }
@@ -73,17 +91,17 @@
 <div class="sub">Choose a destination, or use the address bar above</div>
 
 <div class="shortcuts">
-  <button class="chip" data-url="https://www.tiktok.com"><span class="icon i-globe"></span><span>TikTok</span></button>
-  <button class="chip" data-url="https://www.youtube.com"><span class="icon i-circle-play"></span><span>YouTube</span></button>
-  <button class="chip" data-url="https://www.facebook.com"><span class="icon i-globe"></span><span>Facebook</span></button>
-  <button class="chip" data-url="https://www.instagram.com"><span class="icon i-globe"></span><span>Instagram</span></button>
-  <button class="chip" data-url="https://github.com"><span class="icon i-app-window"></span><span>GitHub</span></button>
-  <button class="chip" data-url="https://www.msn.com"><span class="icon i-monitor"></span><span>Edge</span></button>
-  <button class="chip" data-url="https://www.google.com"><span class="icon i-globe"></span><span>Chrome</span></button>
-  <button class="chip" data-url="https://whop.com/dashboard/biz_gmgzPi4YqrI5Cs/"><span class="icon i-app-window"></span><span>Whop</span></button>
-  <button class="chip" data-url="https://contentrewards.com/c/campaigns/42dac4c2-b40e-4e6c-9116-3a7d2efa08fd"><span class="icon i-globe"></span><span>Rewards</span></button>
-  <button class="chip" data-url="https://chatgpt.com"><span class="icon i-globe"></span><span>ChatGPT</span></button>
-  <button class="chip" data-url="https://flow.google.com"><span class="icon i-globe"></span><span>Google Flow</span></button>
+  <button class="chip" data-url="https://www.tiktok.com"><span class="tile tint-pink"><span class="icon i-globe"></span></span><span class="label">TikTok</span></button>
+  <button class="chip" data-url="https://www.youtube.com"><span class="tile tint-red"><span class="icon i-circle-play"></span></span><span class="label">YouTube</span></button>
+  <button class="chip" data-url="https://www.facebook.com"><span class="tile tint-blue"><span class="icon i-globe"></span></span><span class="label">Facebook</span></button>
+  <button class="chip" data-url="https://www.instagram.com"><span class="tile tint-purple"><span class="icon i-globe"></span></span><span class="label">Instagram</span></button>
+  <button class="chip" data-url="https://github.com"><span class="tile tint-silver"><span class="icon i-app-window"></span></span><span class="label">GitHub</span></button>
+  <button class="chip" data-url="https://www.msn.com"><span class="tile tint-teal"><span class="icon i-monitor"></span></span><span class="label">Edge</span></button>
+  <button class="chip" data-url="https://www.google.com"><span class="tile tint-orange"><span class="icon i-globe"></span></span><span class="label">Chrome</span></button>
+  <button class="chip" data-url="https://whop.com/dashboard/biz_gmgzPi4YqrI5Cs/"><span class="tile tint-blue"><span class="icon i-app-window"></span></span><span class="label">Whop</span></button>
+  <button class="chip" data-url="https://contentrewards.com/c/campaigns/42dac4c2-b40e-4e6c-9116-3a7d2efa08fd"><span class="tile tint-green"><span class="icon i-globe"></span></span><span class="label">Rewards</span></button>
+  <button class="chip" data-url="https://chatgpt.com"><span class="tile tint-green"><span class="icon i-globe"></span></span><span class="label">ChatGPT</span></button>
+  <button class="chip" data-url="https://flow.google.com"><span class="tile tint-indigo"><span class="icon i-globe"></span></span><span class="label">Google Flow</span></button>
 </div>
 
 <div class="divider"></div>
