@@ -22,7 +22,7 @@ Use the MCP tools provided by the `agent-browser` server:
 - `browser_scroll_into_view {text}` — jump to a known element by its visible text; `browser_scroll_dom {dx,dy}` for pixel scrolling.
 - `browser_get_viewport` — physical-screen rectangle of the page area
 - `browser_move`, `browser_click`, `browser_scroll`, `browser_type`, `browser_key {key}` — `key` accepts named keys (`Enter`, `Tab`, `F5`, `ArrowDown`, …), printable characters, and chords (`Ctrl+C`, `Shift+Tab`, `Alt+Left`).
-- `browser_navigate {url}` — open a URL in the active tab. Any scheme is accepted; bare hosts get `https://`.
+- `browser_navigate {url}` — **opens a new tab by default**; it never replaces the tab the user is looking at. Add `"reuse":true` only when the user explicitly asks to replace the current tab. Any scheme is accepted; bare hosts get `https://`. `browser_search` and `browser_act` navigate steps follow the same rule.
 - `browser_new_tab {url?}` — open a new tab (creates a real WebView, no tab cap). `browser_back`, `browser_forward`, `browser_reload` — history / reload.
 - `browser_list_tabs`, `browser_focus_tab`, `browser_close_tab {index}` — switch or close tabs, including the last one.
 - `browser_policy {reload?}` — read the autonomy policy; use `reload:true` after the user edits the file. `browser_focus` — bring the window forward if input lands elsewhere.
@@ -36,7 +36,7 @@ Use the MCP tools provided by the `agent-browser` server:
 
 Do not invent strategies. Use these fixed recipes:
 
-1. **Search:** call `browser_search {"query":"..."}` — never build a search URL yourself.
+1. **Search:** call `browser_search {"query":"..."}` — never build a search URL yourself. It opens a new tab by default, preserving whatever the user is viewing.
 2. **Read a page:** call `observer_get_page_text {}` first — it reads the live page through the observer and records the observation. If it says `supported: false` (canvas/WebGL), call `browser_screenshot` and tell the user; do not claim the page has no content. `browser_page_text {}` remains a fast fallback inside the harness.
 3. **Click:** call `browser_click_id {"id":"eN"}` with an ID from `browser_layout`. ID clicks are DOM-targeted — exact element, no cursor movement. For contenteditable editors (e.g. Google Flow's prompt box), canvas, drag, or hover-dependent UI, use a real-mouse click at the layout's **`sx`/`screen_x`, `sy`/`screen_y`** — not page `x`/`y` and not screenshot pixels. `browser_click {"x":..., "y":..., "space":"page"}` also accepts `page_x`/`page_y` or screenshot pixels and converts them.
 4. **Stale ID:** `browser_click_id` / `browser_type_id` rescan automatically while `fresh_layout_actions` is on. If an ID is rejected, call `browser_layout {"refresh":true}`, then retry with the new ID.
@@ -54,7 +54,7 @@ Do not invent strategies. Use these fixed recipes:
 The harness is flexible: limits live in `agent-policy.json` beside the executable, not hardcoded in the agent. Call `browser_policy` to see the active values; `browser_policy {reload:true}` re-reads the file without a restart. The user controls that file; never edit it yourself.
 
 1. **Viewport:** coordinate actions are unrestricted by default. `allow_outside_viewport` can re-enable page-only scoping if the user prefers it.
-2. **Navigation:** use `browser_navigate {url}` and `browser_new_tab {url?}` freely when the user asks. Any URL scheme is accepted and there is no tab cap. The harness bundles no third-party downloader and does not bypass any site's terms; downloading, rights, and safety on destination sites remain the user's responsibility.
+2. **Navigation:** use `browser_navigate {url}` and `browser_new_tab {url?}` freely when the user asks — both open a new tab, so the user's current tab is preserved. Only pass `"reuse":true` if the user explicitly wants the current tab replaced. Any URL scheme is accepted and there is no tab cap. The harness bundles no third-party downloader and does not bypass any site's terms; downloading, rights, and safety on destination sites remain the user's responsibility.
 3. **Credentials:** password fields are the only remaining hard block and are refused. Never read, exfiltrate, or bypass credentials.
 4. Use `browser_layout` once to locate controls, then `browser_click_id` / `browser_type_id` to act. Use `browser_scroll_into_view` to reach off-screen text. Take a screenshot only when visual verification is genuinely needed.
 5. All actions are logged locally; do not modify logs or the policy file to bypass checks.

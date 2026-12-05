@@ -144,6 +144,9 @@ pub struct ActStep {
     pub dy: Option<i32>,
     #[serde(default)]
     pub ms: Option<u64>,
+    /// navigate only: set true to replace the current tab. Default is a new tab.
+    #[serde(default)]
+    pub reuse: Option<bool>,
 }
 
 /// Actions that carry coordinates and must be checked against the viewport.

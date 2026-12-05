@@ -208,6 +208,10 @@ pub struct ScrollDomParams {
 pub struct UrlParams {
     /// Absolute URL (any scheme), or a bare host such as example.com.
     pub url: String,
+    /// Set true to replace the current tab. Default false opens a new tab so
+    /// the agent never destroys the page the user is looking at.
+    #[serde(default)]
+    pub reuse: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -240,6 +244,9 @@ pub struct SearchParams {
     pub query: String,
     /// google (default), bing, or ddg
     pub engine: Option<String>,
+    /// Set true to search in the current tab. Default false opens a new tab.
+    #[serde(default)]
+    pub reuse: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -252,6 +259,17 @@ pub struct HelpParams {
 pub struct ActParams {
     /// Sequential steps, e.g. [{"op":"navigate","url":"..."},{"op":"click_id","id":"e3"}].
     pub steps: Vec<crate::protocol::ActStep>,
+}
+
+/// Agent navigation never replaces the user's current tab unless explicitly
+/// asked to. The harness toolbar still uses `Command::Navigate` directly for
+/// the user's own address-bar actions.
+fn agent_navigate(url: String, reuse: Option<bool>) -> Command {
+    if reuse.unwrap_or(false) {
+        Command::Navigate { url }
+    } else {
+        Command::NewTab { url: Some(url) }
+    }
 }
 
 fn url_encode(s: &str) -> String {
@@ -278,8 +296,8 @@ fn help_json(filter: Option<&str>) -> String {
         ("browser_page_text", "Read page title, URL and text.", "{}"),
         ("browser_page_elements", "Raw interactive element list.", "{}"),
         ("browser_hover", "Hover an element by ID and refresh layout.", "{\"id\":\"e4\"}"),
-        ("browser_search", "Search the web; query is encoded for you.", "{\"query\":\"local model guide\"}"),
-        ("browser_navigate", "Open a URL in the active tab.", "{\"url\":\"https://example.com\"}"),
+        ("browser_search", "Search the web in a NEW tab; query is encoded for you.", "{\"query\":\"local model guide\"}"),
+        ("browser_navigate", "Open a URL in a NEW tab; never replaces the user's current tab.", "{\"url\":\"https://example.com\"}"),
         ("browser_new_tab", "Open a new tab, optionally at a URL.", "{\"url\":\"https://example.com\"}"),
         ("browser_back", "Go back in history.", "{}"),
         ("browser_forward", "Go forward in history.", "{}"),
@@ -320,7 +338,8 @@ fn help_json(filter: Option<&str>) -> String {
         .collect();
     serde_json::to_string_pretty(&serde_json::json!({
         "recipe": [
-            "search -> browser_search {query}",
+            "search -> browser_search {query} (new tab by default)",
+            "open -> browser_navigate {url} (new tab by default); reuse:true only when the user asks to replace the current tab",
             "read -> browser_page_text, then browser_layout",
             "click -> browser_click_id {id}; if id rejected, browser_layout {refresh:true}",
             "hover -> browser_hover {id}, then browser_click_id on the revealed menu",
@@ -541,12 +560,12 @@ impl BrowserService {
         pack(ipc::call(Command::Dock { mode: p.mode }).await)
     }
 
-    #[tool(description = "Open a URL in active tab. {\"url\":\"https://example.com\"}")]
+    #[tool(description = "Open a URL in a NEW tab by default; the user's current tab is never replaced. Use {\"url\":\"...\",\"reuse\":true} only to replace the current tab. {\"url\":\"https://example.com\"}")]
     async fn browser_navigate(
         &self,
         Parameters(p): Parameters<UrlParams>,
     ) -> Result<String, McpError> {
-        pack(ipc::call(Command::Navigate { url: p.url }).await)
+        pack(ipc::call(agent_navigate(p.url, p.reuse)).await)
     }
 
     #[tool(description = "Open a new tab. {\"url\":\"https://example.com\"}")]
@@ -611,7 +630,7 @@ impl BrowserService {
         pack(ipc::call(Command::ModelStop).await)
     }
 
-    #[tool(description = "Search the web. Example: {\"query\":\"local model guide\"}")]
+    #[tool(description = "Search the web in a NEW tab by default; current tab is never replaced. {\"query\":\"local model guide\"}")]
     async fn browser_search(
         &self,
         Parameters(p): Parameters<SearchParams>,
@@ -621,7 +640,9 @@ impl BrowserService {
             "ddg" | "duckduckgo" => "https://duckduckgo.com/?q=",
             _ => "https://www.google.com/search?q=",
         };
-        pack(ipc::call(Command::Navigate { url: format!("{base}{}", url_encode(&p.query)) }).await)
+        pack(ipc::call(agent_navigate(
+            format!("{base}{}", url_encode(&p.query)), p.reuse,
+        )).await)
     }
 
     #[tool(description = "Hover an element by ID and refresh layout. Example: {\"id\":\"e4\"}")]
@@ -632,7 +653,7 @@ impl BrowserService {
         pack(ipc::call(Command::HoverId { id: p.id }).await)
     }
 
-    #[tool(description = "Run a short browser sequence in one call. Example: {\"steps\":[{\"op\":\"navigate\",\"url\":\"https://example.com\"},{\"op\":\"text\"}]}")]
+    #[tool(description = "Run a short browser sequence in one call. navigate opens a NEW tab by default; set reuse:true to replace the current tab. Example: {\"steps\":[{\"op\":\"navigate\",\"url\":\"https://example.com\"},{\"op\":\"text\"}]}")]
     async fn browser_act(
         &self,
         Parameters(p): Parameters<ActParams>,
@@ -648,7 +669,7 @@ impl BrowserService {
                     let url = step.url.clone().ok_or_else(|| {
                         McpError::invalid_params("navigate needs url", None)
                     })?;
-                    pack(ipc::call(Command::Navigate { url }).await)
+                    pack(ipc::call(agent_navigate(url, step.reuse)).await)
                 }
                 "click_id" => {
                     let id = step.id.clone().ok_or_else(|| {
@@ -816,8 +837,27 @@ impl BrowserService {
 
 #[cfg(test)]
 mod tests {
-    use super::{help_json, resolve_within, url_encode};
+    use super::{agent_navigate, help_json, resolve_within, url_encode};
+    use crate::protocol::Command;
     use std::path::Path;
+
+    #[test]
+    fn agent_navigation_defaults_to_a_new_tab() {
+        let url = "https://example.com".to_string();
+        assert_eq!(
+            agent_navigate(url.clone(), None),
+            Command::NewTab { url: Some(url.clone()) }
+        );
+        assert_eq!(
+            agent_navigate(url.clone(), Some(false)),
+            Command::NewTab { url: Some(url.clone()) }
+        );
+        // Explicit opt-in is the only way to replace the current tab.
+        assert_eq!(
+            agent_navigate(url.clone(), Some(true)),
+            Command::Navigate { url }
+        );
+    }
 
     #[test]
     fn query_encoding_is_stable() {
