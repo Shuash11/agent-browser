@@ -219,6 +219,7 @@ fn serve_abterm(assets: &Path, request: &wry::http::Request<Vec<u8>>) -> wry::ht
             "/divider.html" => ("divider.html", "text/html"),
             "/toolbar.html" => ("toolbar.html", "text/html"),
             "/newtab.html" => ("newtab.html", "text/html"),
+            "/settings.html" => ("settings.html", "text/html"),
             "/tabs.html" => ("tabs.html", "text/html"),
             "/model.html" => ("model.html", "text/html"),
             "/icons.css" => ("icons.css", "text/css"),
@@ -549,7 +550,10 @@ fn build_tab(
                     let _ = tab_ipc_proxy.send_event(crate::ipc::UserEvent::LayoutDirty);
                     return;
                 }
-                let value = msg.get("url").and_then(|v| v.as_str()).map(|s| s.to_string());
+                // Page messages carry their payload in "url" (navigate, custom
+                // source) or "value" (settings_save). Prefer "value" when present.
+                let value = msg.get("value").and_then(|v| v.as_str()).map(|s| s.to_string())
+                    .or_else(|| msg.get("url").and_then(|v| v.as_str()).map(|s| s.to_string()));
                 let _ = tab_ipc_proxy.send_event(crate::ipc::UserEvent::BrowserAction {
                     kind, value, tab: Some(index),
                 });
@@ -1246,6 +1250,11 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                             kind: "files_toggle".into(), value: None, tab: None,
                         });
                     }
+                    Some("settings_open") => {
+                        let _ = term_proxy_ipc.send_event(crate::ipc::UserEvent::BrowserAction {
+                            kind: "settings_open".into(), value: None, tab: None,
+                        });
+                    }
                     Some("update_check") => {
                         let _ = term_proxy_ipc.send_event(crate::ipc::UserEvent::UpdateCheck);
                     }
@@ -1283,6 +1292,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
 
     // --- tabs (real WebViews, shared WebContext) ---
     let newtab_url = "http://abterm.localhost/newtab.html";
+    let settings_url = "http://abterm.localhost/settings.html";
     let fixture = root.join("tests").join("fixture.html");
     let fixture_url = Url::from_file_path(&fixture)
         .map_err(|_| format!("invalid fixture path: {}", fixture.display()))?
@@ -1317,7 +1327,10 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
         .with_ipc_handler(move |request| {
             if let Ok(msg) = serde_json::from_str::<serde_json::Value>(request.body()) {
                 let kind = msg.get("type").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let value = msg.get("url").and_then(|v| v.as_str()).map(|s| s.to_string());
+                // Page messages carry their payload in "url" (navigate, custom
+                // source) or "value" (settings_save). Prefer "value" when present.
+                let value = msg.get("value").and_then(|v| v.as_str()).map(|s| s.to_string())
+                    .or_else(|| msg.get("url").and_then(|v| v.as_str()).map(|s| s.to_string()));
                 let _ = toolbar_proxy.send_event(crate::ipc::UserEvent::BrowserAction {
                     kind, value, tab: None,
                 });
@@ -1495,6 +1508,29 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 crate::ipc::UserEvent::Ipc { mut cmd, reply } => {
+                    // App-internal pages (New Tab, Settings) are user-only
+                    // surfaces. The agent can read them with the page tools and
+                    // read saved links with browser_saved_links, but it never
+                    // clicks or types there — same spirit as the credential block.
+                    let internal_page = urls.get(active)
+                        .map(|u| u == newtab_url || u == settings_url)
+                        .unwrap_or(false);
+                    if internal_page && matches!(&cmd,
+                        crate::protocol::Command::Click { .. }
+                        | crate::protocol::Command::Type { .. }
+                        | crate::protocol::Command::Key { .. }
+                        | crate::protocol::Command::ClickId { .. }
+                        | crate::protocol::Command::TypeId { .. }
+                        | crate::protocol::Command::DomClick { .. }
+                        | crate::protocol::Command::DomFill { .. }
+                        | crate::protocol::Command::HoverId { .. })
+                    {
+                        controller.log_command(&cmd, false);
+                        let _ = reply.send(crate::protocol::Response::Error {
+                            message: "that tab is an app-internal page (New Tab / Settings); the agent cannot click or type there. Use browser_saved_links to read the user's accounts.".into(),
+                        });
+                        return;
+                    }
                     if matches!(cmd, crate::protocol::Command::ListTabs) {
                         controller.log_command(&cmd, true);
                         let list = tab_snapshot(&titles, &urls, &closed, active);
@@ -1788,6 +1824,26 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         let _ = reply.send(crate::protocol::Response::Ok {
                             message: "shared files drawer toggled".into(),
                         });
+                        return;
+                    }
+                    if let crate::protocol::Command::SavedLinks { query } = &cmd {
+                        controller.log_command(&cmd, true);
+                        let links = crate::saved_links::load(&crate::saved_links::saved_links_path());
+                        let needle = query.as_deref().map(|q| q.trim().to_lowercase())
+                            .filter(|q| !q.is_empty());
+                        let matched: Vec<&crate::saved_links::SavedLink> = links.iter()
+                            .filter(|l| match &needle {
+                                Some(n) => l.label.to_lowercase().contains(n)
+                                    || l.url.to_lowercase().contains(n),
+                                None => true,
+                            })
+                            .collect();
+                        let text = serde_json::json!({
+                            "count": matched.len(),
+                            "total": links.len(),
+                            "links": matched,
+                        }).to_string();
+                        let _ = reply.send(crate::protocol::Response::Text { text });
                         return;
                     }
                     if let crate::protocol::Command::DomFill { id, target, text } = &cmd {
@@ -2150,6 +2206,90 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                             let js = files_save_json(&value.unwrap_or_default());
                             let _ = tabs[target].evaluate_script(&format!("window.__setFiles({js})"));
                         }
+                        "settings_open" => {
+                            // Focus an existing Settings tab, else open one.
+                            let existing = (0..tabs.len())
+                                .find(|&i| !closed[i] && urls[i] == settings_url);
+                            let next = match existing {
+                                Some(i) => i,
+                                None => {
+                                    let next = if let Some(i) = closed.iter().position(|c| *c) {
+                                        tabs[i].load_url(settings_url).ok();
+                                        urls[i] = settings_url.to_string();
+                                        titles[i] = "Settings".into();
+                                        closed[i] = false;
+                                        i
+                                    } else {
+                                        match build_tab(
+                                            &mut context, &window, settings_url, tabs.len(),
+                                            tab_proxy_template.clone(), tab_ipc_template.clone(),
+                                            &term_dir, &downloads, &logs,
+                                        ) {
+                                            Ok(tab) => {
+                                                let i = tabs.len();
+                                                let _ = tab.set_visible(true);
+                                                tabs.push(tab);
+                                                titles.push("Settings".into());
+                                                urls.push(settings_url.to_string());
+                                                closed.push(false);
+                                                i
+                                            }
+                                            Err(e) => {
+                                                eprintln!("agent-browser: could not create settings tab: {e}");
+                                                return;
+                                            }
+                                        }
+                                    };
+                                    next
+                                }
+                            };
+                            controller.set_viewport(layout_bounds(&dock, term_size, win_w, win_h,
+                                &terminal, &divider, &model_panel, &model_divider, model_size,
+                                &toolbar, &tabs, &tab_strip, origin, scale));
+                            active = activate_tab(next, &tabs, &toolbar, &urls);
+                            layout_cache.dirty = true;
+                            refresh_tabs(&tab_strip, &titles, &urls, active, &closed);
+                        }
+                        "settings_save" => {
+                            let raw = value.unwrap_or_default();
+                            let parsed: Result<Vec<crate::saved_links::SavedLink>, _> =
+                                serde_json::from_str(&raw);
+                            match parsed {
+                                Ok(links) => {
+                                    let path = crate::saved_links::saved_links_path();
+                                    match crate::saved_links::save(&path, &links) {
+                                        Ok(stored) => {
+                                            // Keep every open app page in sync (settings
+                                            // rows + New Tab chips) without a reload.
+                                            if let Ok(js) = serde_json::to_string(&stored) {
+                                                for i in 0..tabs.len() {
+                                                    if closed[i] { continue; }
+                                                    if urls[i] == newtab_url || urls[i] == settings_url {
+                                                        let _ = tabs[i].evaluate_script(&format!(
+                                                            "window.__setSavedLinks && window.__setSavedLinks({js})"));
+                                                    }
+                                                }
+                                            }
+                                            let ok = format!(
+                                                "window.__setSaveStatus && window.__setSaveStatus('Saved {} link{}', true)",
+                                                stored.len(), if stored.len() == 1 { "" } else { "s" });
+                                            let _ = tabs[target].evaluate_script(&ok);
+                                            let _ = toolbar.evaluate_script("window.__setStatus('Saved links updated')");
+                                        }
+                                        Err(e) => {
+                                            let msg = serde_json::to_string(&format!("Save failed: {e}"))
+                                                .unwrap_or_else(|_| "\"Save failed\"".into());
+                                            let _ = tabs[target].evaluate_script(
+                                                &format!("window.__setSaveStatus && window.__setSaveStatus({msg}, false)"));
+                                        }
+                                    }
+                                }
+                                Err(_) => {
+                                    let _ = tabs[target].evaluate_script(
+                                        "window.__setSaveStatus && window.__setSaveStatus('Invalid saved links data', false)");
+                                }
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -2181,6 +2321,8 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         urls[tab] = url.clone();
                         titles[tab] = if url == newtab_url {
                             "New Tab".into()
+                        } else if url == settings_url {
+                            "Settings".into()
                         } else {
                             Url::parse(&url).ok().and_then(|u| u.host_str().map(|h| h.to_string()))
                                 .unwrap_or_else(|| url.clone())
@@ -2189,6 +2331,15 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         if tab == active {
                             if let Ok(js) = serde_json::to_string(&url) {
                                 let _ = toolbar.evaluate_script(&format!("window.__setUrl({js})"));
+                            }
+                        }
+                        // App pages render from saved links: New Tab chips and the
+                        // Settings editor both read the same store on load.
+                        if url == newtab_url || url == settings_url {
+                            let links = crate::saved_links::load(&crate::saved_links::saved_links_path());
+                            if let Ok(js) = serde_json::to_string(&links) {
+                                let _ = tabs[tab].evaluate_script(&format!(
+                                    "window.__setSavedLinks && window.__setSavedLinks({js})"));
                             }
                         }
                     }

@@ -235,6 +235,7 @@ impl Controller {
             Command::DomFill { .. } => "dom_fill",
             Command::VerifyText { .. } => "verify_text",
             Command::FilesDrawer { .. } => "files_drawer",
+            Command::SavedLinks { .. } => "saved_links",
         };
         let line = format!("{{\"ts\":{ts},\"action\":\"{name}\",\"ok\":{ok}}}\n");
         if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -459,6 +460,7 @@ impl Controller {
             | Command::ModelStatus | Command::ModelLoad { .. } | Command::ModelUse { .. }
             | Command::ModelStop | Command::HoverId { .. } | Command::ResolveId { .. }
             | Command::VerifyText { .. } | Command::FilesDrawer { .. }
+            | Command::SavedLinks { .. }
             | Command::DomFill { .. } => Response::Error {
                 message: "command must be handled by the GUI event loop".into(),
             },

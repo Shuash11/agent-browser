@@ -221,6 +221,14 @@ pub struct NewTabParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct SavedLinksParams {
+    /// Optional case-insensitive substring matched against labels and URLs
+    /// ("facebook", "tiktok", "github.com/me"). Omit to list every link.
+    #[serde(default)]
+    pub query: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct PolicyParams {
     /// Re-read agent-policy.json before returning it.
     pub reload: Option<bool>,
@@ -324,6 +332,7 @@ fn help_json(filter: Option<&str>) -> String {
         ("browser_scroll", "Scroll at a point (dy>0 down).", "{\"x\":800,\"y\":400,\"dx\":0,\"dy\":300}"),
         ("browser_act", "Run a validated browser sequence in one call.", "{\"steps\":[{\"op\":\"navigate\",\"url\":\"https://example.com\"},{\"op\":\"text\"}]}"),
         ("browser_files", "Toggle the shared-files drawer over the page.", "{\"open\":true}"),
+        ("browser_saved_links", "Read the user's saved account links (label + URL, never credentials). Use query for one match; omit to list all. Read-only.", "{\"query\":\"facebook\"}"),
         ("browser_shared_dir", "Show the shared files folder (user profile).", "{}"),
         ("browser_shared_list", "List shared files.", "{\"path\":\"notes\"}"),
         ("browser_shared_read", "Read shared UTF-8 text.", "{\"path\":\"notes/a.txt\"}"),
@@ -344,6 +353,7 @@ fn help_json(filter: Option<&str>) -> String {
             "click -> browser_click_id {id}; if id rejected, browser_layout {refresh:true}",
             "hover -> browser_hover {id}, then browser_click_id on the revealed menu",
             "fill -> browser_fill {target:\"Message\",text:\"...\"} or browser_type_id {id,text}; both handle contenteditable, then browser_key {key:\"Enter\"}",
+            "accounts -> browser_saved_links {query?} for the user's own saved links, then browser_navigate",
             "files -> browser_shared_dir, then browser_shared_list/read/write (sandboxed to the user-profile shared folder)"
         ],
         "tools": selected,
@@ -744,6 +754,14 @@ impl BrowserService {
         pack(ipc::call(Command::FilesDrawer { open: p.open }).await)
     }
 
+    #[tool(description = "Read the user's saved account links (label + URL only, never credentials). Pass query to fetch one match (\"facebook\"); omit it to list all. Read-only: only the user can edit these in Settings. {\"query\":\"facebook\"}")]
+    async fn browser_saved_links(
+        &self,
+        Parameters(p): Parameters<SavedLinksParams>,
+    ) -> Result<String, McpError> {
+        pack(ipc::call(Command::SavedLinks { query: p.query }).await)
+    }
+
     #[tool(description = "Shared files folder in the user profile. {}")]
     async fn browser_shared_dir(&self) -> Result<String, McpError> {
         let root = shared_root();
@@ -868,7 +886,7 @@ mod tests {
     fn help_lists_every_tool() {
         let value: serde_json::Value = serde_json::from_str(&help_json(None)).unwrap();
         let tools = value.get("tools").and_then(|v| v.as_array()).unwrap();
-        assert_eq!(tools.len(), 39);
+        assert_eq!(tools.len(), 40);
     }
 
     #[test]

@@ -93,6 +93,9 @@ pub enum Command {
     VerifyText { text: String },
     /// Toggle the shared-files drawer over the active page.
     FilesDrawer { open: Option<bool> },
+    /// Read the user's saved account links (label + URL only, never
+    /// credentials). Read-only: only the GUI Settings tab can write.
+    SavedLinks { query: Option<String> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

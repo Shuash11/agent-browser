@@ -59,5 +59,51 @@ All acceptance criteria met with observed evidence; no unverified claims; limita
 ## Status (2026-11-24)
 Rebuilt the left panel as an embedded OpenCode terminal: MIT-licensed xterm.js 6.0.0 + addon-fit 0.11.0 assets under `assets/terminal/`, portable-pty 0.9.0 ConPTY, custom protocol `abterm` for IPC (file:// does not deliver IPC), output buffering until the page is ready, PTY resize from xterm fit. Added a draggable 8 px splitter and left/bottom docking with live viewport updates. Verified: OpenCode TUI renders in the panel, MCP click/type still work, `browser_dock bottom` changed the page viewport to 1600×442 and rendered the page above the terminal.
 
+## Status: Settings → Saved links (2026-12-06) — implemented, verified
+
+All work packages done; `cargo test` 44/44, `cargo build --release` exit 0.
+
+Verified with live-GUI probe (`tests/saved_links_probe.py`, GUI pointed at a temp store via AGENT_BROWSER_SAVED_LINKS so the user's real file was never touched):
+- `browser_saved_links` advertised in browser_help; query "face" → exactly the Facebook entry; no query → both seeded entries (bare-host URL normalized to https://); no-match query → count 0.
+- Agent `browser_click` and `browser_type` on the active Settings tab refused with the app-internal-page error (WP5 E2E).
+- Screenshot evidence: Settings page renders with saved rows pre-filled (analysis_settings_probe.png); New Tab grid shows the saved Facebook chip with the green personalized dot plus the custom "My Repo" chip (analysis_newtab_saved_probe.png).
+
+Verified by code review / identical-to-proven-pattern only (disclosed): the terminal-header Settings button uses the exact `files_toggle` message path, which is user-proven; the Settings-tab Save handler calls the unit-tested `saved_links::save` and re-injects into open app pages, but the full human click-through (button → edit → Save → file written) awaits daily use.
+
+Known behavior: an agent-created tab needs a moment for first WebView2 paint (~1–3.5s) before screenshots show its content; this predates the feature.
+
+## Feature: Settings → Saved links (2026-12-06)
+
+Goal: persistent, user-saved account links (label + URL, never credentials) that any new agent session can query in one call, replacing tab-hunting. User-approved design: named **"Saved links"** inside a new **Settings** hub (not "Memory"); agent access is **read-only**; New Tab chips merge with saved links; entries store name + link only. Agent retrieves a matching link only when asked.
+
+Acceptance:
+1. Settings button in the terminal header (next to Files) opens/focuses a Settings tab.
+2. Settings tab lists default services with editable URL fields plus custom entries (name + link), with save/delete.
+3. Saved links persist at `%USERPROFILE%\Agent Browser\saved-links.json` (atomic writes; no credentials, ever).
+4. New Tab chips merge saved links: a saved service uses the user's URL; unsaved defaults keep their home URLs; custom entries become extra chips.
+5. New read-only MCP tool `browser_saved_links {query?}` returns matching (or, when no query, all) saved links; the agent can never write.
+6. Agent click/type/DOM actions are refused while the active tab is an app-internal page, consistent with the credential hard block.
+7. `cargo test` and `cargo build --release` pass; HARNESS.md, AGENTS.md, DESIGN.md updated.
+
+Confirmed integration points (verified in code):
+- Terminal header buttons: `assets/terminal/index.html` posts `{type:'files_toggle'}`; gui.rs maps kinds to `UserEvent::BrowserAction` handled in the page-message match (~line 2122). Add `settings_open` and `settings_save` kinds.
+- Internal pages are served by the `abterm.localhost` protocol handler (gui.rs ~line 221); add `settings.html` beside `newtab.html`.
+- Agent command surface: `protocol.rs` Command enum, `mcp.rs` spec tuple list + `#[tool]` fns, `control.rs` allowed-command list must include the new read-only command.
+- Data injection into pages reuses the `window.__setFiles(...)` evaluate_script pattern.
+
+Work packages (sequential, lead-implemented — tightly coupled GUI/IPC/MCP surface):
+1. `src/saved_links.rs` — load/save/validate JSON at the user-profile path; defaults; unit tests (round-trip, malformed file, validation).
+2. `settings.html` + GUI plumbing: Settings button, open/focus tab, save handler, tab title.
+3. `newtab.html` merge with saved links via injected data.
+4. `protocol.rs` + `mcp.rs` + `gui.rs`: `SavedLinks` command, `browser_saved_links` tool with optional query filter, `control.rs` allowed list.
+5. Agent action block on app-internal pages (dispatch check in gui.rs, like the password hard block).
+6. Docs + verification: HARNESS.md, AGENTS.md, DESIGN.md; `cargo test`; `cargo build --release`; MCP smoke test + manual GUI probe.
+
+Risks and mitigations:
+- Malformed/missing JSON → fall back to defaults, never crash (unit-tested).
+- Write races between page save and MCP reads → all file I/O on the GUI event thread; atomic temp-file + rename.
+- Agent bypassing read-only by clicking Save on the Settings tab → closed by work package 5.
+- Privacy: no password/cookie fields exist anywhere in the feature; label + URL only; page-text tools never expose input values (existing behavior).
+
 ## Earlier status (2026-11-23)
 Implemented and verified: cargo test 4/4; cargo build --release; MCP handshake with 9 tools; end-to-end click changed fixture status to BUTTON A CLICKED; typing produced HELLO in the text field; password-field click refused; viewport-only screenshots; JSONL action log. Registered in `opencode.jsonc` as `agent-browser` (restart OpenCode to load). Inline-image tool results were attempted and rejected by rmcp's `#[tool]` return-type constraints; the working String-returning tools were restored. Known limitations: no true live video stream — the agent sees discrete screenshots on demand; no navigate/create-tab tool by design.

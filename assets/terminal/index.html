@@ -88,6 +88,7 @@
   <span class="sub" id="update-status" role="status" aria-live="polite"></span>
   <button id="modelToggle" aria-label="Toggle local model panel">+ Model</button>
   <button id="filesToggle" aria-label="Toggle shared files drawer">Files</button>
+  <button id="settingsToggle" aria-label="Open saved links settings">Settings</button>
   <button id="dock" aria-label="Toggle terminal dock position">Dock: Left</button>
 </div>
 <div id="term"></div>
@@ -100,6 +101,7 @@
   document.getElementById('dock').addEventListener('click', function () { send({ type: 'dock' }); });
   document.getElementById('modelToggle').addEventListener('click', function () { send({ type: 'model_toggle' }); });
   document.getElementById('filesToggle').addEventListener('click', function () { send({ type: 'files_toggle' }); });
+  document.getElementById('settingsToggle').addEventListener('click', function () { send({ type: 'settings_open' }); });
   window.__setModelVisible = function (v) {
     var b = document.getElementById('modelToggle');
     b.textContent = v ? '− Model' : '+ Model';

@@ -52,6 +52,12 @@
   .chip:hover .tile { transform:scale(1.06); }
   .chip span.label { font-size:11px; color:var(--muted); }
   .chip:hover span.label { color:var(--text-2); }
+  /* Personalized chip: a saved link from Settings drives this shortcut. */
+  .chip.saved .tile::after {
+    content:''; position:absolute; right:-2px; bottom:-2px; width:8px; height:8px;
+    border-radius:50%; background:var(--success); box-shadow:0 0 6px rgba(48,209,88,.7);
+  }
+  .chip .tile { position:relative; }
   .tint-pink   { --tint:#ff375f; --tint-bg:rgba(255,55,95,.14);   --tint-line:rgba(255,55,95,.22); }
   .tint-red    { --tint:#ff453a; --tint-bg:rgba(255,69,58,.14);   --tint-line:rgba(255,69,58,.22); }
   .tint-blue   { --tint:#0a84ff; --tint-bg:rgba(10,132,255,.14);  --tint-line:rgba(10,132,255,.24); }
@@ -91,17 +97,17 @@
 <div class="sub">Choose a destination, or use the address bar above</div>
 
 <div class="shortcuts">
-  <button class="chip" data-url="https://www.tiktok.com"><span class="tile tint-pink"><span class="icon i-globe"></span></span><span class="label">TikTok</span></button>
-  <button class="chip" data-url="https://www.youtube.com"><span class="tile tint-red"><span class="icon i-circle-play"></span></span><span class="label">YouTube</span></button>
-  <button class="chip" data-url="https://www.facebook.com"><span class="tile tint-blue"><span class="icon i-globe"></span></span><span class="label">Facebook</span></button>
-  <button class="chip" data-url="https://www.instagram.com"><span class="tile tint-purple"><span class="icon i-globe"></span></span><span class="label">Instagram</span></button>
-  <button class="chip" data-url="https://github.com"><span class="tile tint-silver"><span class="icon i-app-window"></span></span><span class="label">GitHub</span></button>
-  <button class="chip" data-url="https://www.msn.com"><span class="tile tint-teal"><span class="icon i-monitor"></span></span><span class="label">Edge</span></button>
-  <button class="chip" data-url="https://www.google.com"><span class="tile tint-orange"><span class="icon i-globe"></span></span><span class="label">Chrome</span></button>
-  <button class="chip" data-url="https://whop.com/dashboard/biz_gmgzPi4YqrI5Cs/"><span class="tile tint-blue"><span class="icon i-app-window"></span></span><span class="label">Whop</span></button>
-  <button class="chip" data-url="https://contentrewards.com/c/campaigns/42dac4c2-b40e-4e6c-9116-3a7d2efa08fd"><span class="tile tint-green"><span class="icon i-globe"></span></span><span class="label">Rewards</span></button>
-  <button class="chip" data-url="https://chatgpt.com"><span class="tile tint-green"><span class="icon i-globe"></span></span><span class="label">ChatGPT</span></button>
-  <button class="chip" data-url="https://flow.google.com"><span class="tile tint-indigo"><span class="icon i-globe"></span></span><span class="label">Google Flow</span></button>
+  <button class="chip" data-label="TikTok" data-url="https://www.tiktok.com"><span class="tile tint-pink"><span class="icon i-globe"></span></span><span class="label">TikTok</span></button>
+  <button class="chip" data-label="YouTube" data-url="https://www.youtube.com"><span class="tile tint-red"><span class="icon i-circle-play"></span></span><span class="label">YouTube</span></button>
+  <button class="chip" data-label="Facebook" data-url="https://www.facebook.com"><span class="tile tint-blue"><span class="icon i-globe"></span></span><span class="label">Facebook</span></button>
+  <button class="chip" data-label="Instagram" data-url="https://www.instagram.com"><span class="tile tint-purple"><span class="icon i-globe"></span></span><span class="label">Instagram</span></button>
+  <button class="chip" data-label="GitHub" data-url="https://github.com"><span class="tile tint-silver"><span class="icon i-app-window"></span></span><span class="label">GitHub</span></button>
+  <button class="chip" data-label="Edge" data-url="https://www.msn.com"><span class="tile tint-teal"><span class="icon i-monitor"></span></span><span class="label">Edge</span></button>
+  <button class="chip" data-label="Chrome" data-url="https://www.google.com"><span class="tile tint-orange"><span class="icon i-globe"></span></span><span class="label">Chrome</span></button>
+  <button class="chip" data-label="Whop" data-url="https://whop.com/dashboard/biz_gmgzPi4YqrI5Cs/"><span class="tile tint-blue"><span class="icon i-app-window"></span></span><span class="label">Whop</span></button>
+  <button class="chip" data-label="Rewards" data-url="https://contentrewards.com/c/campaigns/42dac4c2-b40e-4e6c-9116-3a7d2efa08fd"><span class="tile tint-green"><span class="icon i-globe"></span></span><span class="label">Rewards</span></button>
+  <button class="chip" data-label="ChatGPT" data-url="https://chatgpt.com"><span class="tile tint-green"><span class="icon i-globe"></span></span><span class="label">ChatGPT</span></button>
+  <button class="chip" data-label="Google Flow" data-url="https://flow.google.com"><span class="tile tint-indigo"><span class="icon i-globe"></span></span><span class="label">Google Flow</span></button>
 </div>
 
 <div class="divider"></div>
@@ -119,6 +125,51 @@
   document.querySelectorAll('[data-url]').forEach(function (b) {
     b.addEventListener('click', function () { go(b.getAttribute('data-url')); });
   });
+  // Saved links (Settings → Saved links) merge into the shortcut grid:
+  // a saved service chip opens your link, custom accounts get their own chip.
+  var CUSTOM_TINTS = ['tint-teal', 'tint-orange', 'tint-green', 'tint-blue',
+                      'tint-purple', 'tint-pink', 'tint-indigo', 'tint-silver'];
+  window.__setSavedLinks = function (links) {
+    links = links || [];
+    var grid = document.querySelector('.shortcuts');
+    if (!grid) return;
+    // Drop previously merged custom chips so a re-inject never duplicates.
+    grid.querySelectorAll('.chip[data-custom="1"]').forEach(function (c) { c.remove(); });
+    grid.querySelectorAll('.chip').forEach(function (c) { c.classList.remove('saved'); });
+    var defaults = {};
+    Array.prototype.forEach.call(grid.querySelectorAll('.chip'), function (c) {
+      defaults[(c.getAttribute('data-label') || '').toLowerCase()] = c;
+    });
+    var customCount = 0;
+    links.forEach(function (l) {
+      var label = String(l.label || '');
+      var url = String(l.url || '');
+      if (!label || !url) return;
+      var chip = defaults[label.toLowerCase()];
+      if (chip) {
+        chip.setAttribute('data-url', url);
+        chip.classList.add('saved');
+      } else {
+        var b = document.createElement('button');
+        b.className = 'chip';
+        b.setAttribute('data-label', label);
+        b.setAttribute('data-url', url);
+        b.setAttribute('data-custom', '1');
+        var tile = document.createElement('span');
+        tile.className = 'tile ' + CUSTOM_TINTS[customCount % CUSTOM_TINTS.length];
+        var icon = document.createElement('span');
+        icon.className = 'icon i-app-window';
+        tile.appendChild(icon);
+        var text = document.createElement('span');
+        text.className = 'label';
+        text.textContent = label;
+        b.appendChild(tile); b.appendChild(text);
+        b.addEventListener('click', function () { go(b.getAttribute('data-url')); });
+        grid.appendChild(b);
+        customCount++;
+      }
+    });
+  };
   var input = document.getElementById('src');
   input.value = localStorage.getItem('ab_download_source') || '';
   input.addEventListener('change', function () {

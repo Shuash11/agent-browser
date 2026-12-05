@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Saved links</title>
+<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="icons.css">
+<style>
+  html, body { height:100%; }
+  body {
+    background:
+      radial-gradient(90% 60% at 50% 0%, rgba(10,132,255,0.07), transparent 70%),
+      var(--bg);
+    padding:var(--space-4); user-select:none;
+  }
+  .wrap { width:min(640px, 94%); margin:0 auto; }
+  .brand {
+    display:flex; align-items:center; gap:8px;
+    color:var(--text); font-size:13px; letter-spacing:.14em; text-transform:uppercase;
+    font-weight:600; margin-bottom:4px;
+  }
+  .brand .dot { width:7px; height:7px; border-radius:50%; background:var(--success);
+                box-shadow:0 0 10px rgba(48,209,88,.6); }
+  .sub { color:var(--muted); font-size:12px; margin-bottom:var(--space-4); }
+  .panel {
+    background:var(--surface-solid); border:1px solid var(--line);
+    border-radius:var(--radius-lg); overflow:hidden;
+  }
+  .row {
+    display:flex; align-items:center; gap:10px; padding:10px 14px;
+    border-bottom:1px solid var(--line);
+  }
+  .row:last-child { border-bottom:0; }
+  .row .label {
+    flex:none; width:110px; color:var(--text-2); font-size:12px; font-weight:500;
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  }
+  .row input {
+    flex:1; min-width:0; height:32px; padding:0 12px;
+    background:var(--bg); color:var(--text); border:1px solid var(--line);
+    border-radius:var(--radius-sm); outline:0; font-family:var(--sans); font-size:12px;
+    transition:border-color var(--t), box-shadow var(--t);
+  }
+  .row input::placeholder { color:var(--muted-2); }
+  .row input:focus { border-color:rgba(10,132,255,0.6); box-shadow:var(--shadow-glow); }
+  .row input[aria-invalid="true"] { border-color:var(--danger); }
+  .row .clear {
+    flex:none; width:26px; height:26px; padding:0; display:flex; align-items:center;
+    justify-content:center; border-radius:var(--radius-sm); color:var(--muted);
+    background:transparent; border-color:transparent;
+  }
+  .row .clear:hover { background:var(--surface-hover); border-color:var(--line); color:var(--text); }
+  .row .clear:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+  .addrow { display:flex; gap:8px; padding:12px 14px; background:var(--surface); }
+  .addrow input {
+    flex:1; min-width:0; height:32px; padding:0 12px;
+    background:var(--bg); color:var(--text); border:1px solid var(--line);
+    border-radius:var(--radius-sm); outline:0; font-family:var(--sans); font-size:12px;
+  }
+  .addrow input::placeholder { color:var(--muted-2); }
+  .addrow input:focus { border-color:rgba(10,132,255,0.6); box-shadow:var(--shadow-glow); }
+  #addBtn {
+    flex:none; min-height:32px; padding:0 14px; font-size:12px; font-weight:500;
+    color:var(--accent); background:var(--accent-soft);
+    border-color:rgba(10,132,255,0.45); border-radius:var(--radius-sm); white-space:nowrap;
+  }
+  #addBtn:hover { background:rgba(10,132,255,0.22); border-color:var(--accent); }
+  .actions {
+    display:flex; align-items:center; gap:12px; margin-top:var(--space-4);
+  }
+  #saveBtn {
+    min-height:34px; padding:0 20px; font-size:12px; font-weight:600;
+    color:var(--accent); background:var(--accent-soft);
+    border-color:rgba(10,132,255,0.5); border-radius:var(--pill);
+  }
+  #saveBtn:hover { background:rgba(10,132,255,0.22); border-color:var(--accent); }
+  #saveBtn:focus-visible, .clear:focus-visible, input:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+  #status { color:var(--muted); font-size:11px; }
+  #status.ok { color:var(--success); }
+  #status.error { color:var(--danger); }
+  .note { color:var(--muted-2); font-size:10px; margin-top:var(--space-3); line-height:1.5; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="brand"><span class="dot" aria-hidden="true"></span>Settings · Saved links</div>
+  <div class="sub">Save the accounts you use so any agent session can open them on request</div>
+
+  <div class="panel" id="rows"></div>
+
+  <div class="addrow">
+    <input id="newName" aria-label="New account name" placeholder="Account name (e.g. My TikTok page)" spellcheck="false" maxlength="60">
+    <input id="newUrl" aria-label="New account link" placeholder="Link (e.g. tiktok.com/@you)" spellcheck="false" maxlength="2048">
+    <button id="addBtn" aria-label="Add account">Add</button>
+  </div>
+
+  <div class="actions">
+    <button id="saveBtn" aria-label="Save links">Save</button>
+    <span id="status" role="status" aria-live="polite"></span>
+  </div>
+  <div class="note">Links are stored only on this PC in your user profile folder (Agent Browser\saved-links.json).
+  Save links only — never passwords or sign-in codes. The agent can read these links only when it asks for them.</div>
+</div>
+
+<script>
+  // Default services mirror the New Tab shortcuts. A service with an empty
+  // field is not saved; the New Tab page keeps using its site home page.
+  var DEFAULTS = ['TikTok', 'YouTube', 'Facebook', 'Instagram', 'GitHub',
+                  'Whop', 'Rewards', 'ChatGPT', 'Google Flow', 'Edge', 'Chrome'];
+
+  var rows = []; // {label, url, custom}
+  var rowsEl = document.getElementById('rows');
+  var status = document.getElementById('status');
+
+  function send(msg) { window.chrome.webview.postMessage(JSON.stringify(msg)); }
+
+  function setInvalid(input, bad) { input.setAttribute('aria-invalid', bad ? 'true' : 'false'); }
+
+  function render() {
+    rowsEl.textContent = '';
+    rows.forEach(function (row, i) {
+      var div = document.createElement('div');
+      div.className = 'row';
+      var label = document.createElement('span');
+      label.className = 'label';
+      label.textContent = row.label;
+      label.title = row.label;
+      var input = document.createElement('input');
+      input.type = 'text';
+      input.value = row.url || '';
+      input.placeholder = 'https://…';
+      input.setAttribute('aria-label', row.label + ' link');
+      input.setAttribute('spellcheck', 'false');
+      input.setAttribute('maxlength', '2048');
+      input.addEventListener('input', function () {
+        row.url = input.value.trim();
+        setInvalid(input, false);
+      });
+      var clear = document.createElement('button');
+      clear.className = 'clear';
+      clear.type = 'button';
+      clear.textContent = '×';
+      clear.setAttribute('aria-label', (row.custom ? 'Remove ' : 'Clear link for ') + row.label);
+      clear.addEventListener('click', function () {
+        if (row.custom) { rows.splice(i, 1); } else { row.url = ''; input.value = ''; }
+        render();
+      });
+      div.appendChild(label); div.appendChild(input); div.appendChild(clear);
+      rowsEl.appendChild(div);
+    });
+  }
+
+  window.__setSavedLinks = function (links) {
+    var byLabel = {};
+    (links || []).forEach(function (l) { byLabel[String(l.label).toLowerCase()] = l.url; });
+    rows = DEFAULTS.map(function (label) {
+      return { label: label, url: byLabel[label.toLowerCase()] || '', custom: false };
+    });
+    var defaultsLower = DEFAULTS.map(function (d) { return d.toLowerCase(); });
+    (links || []).forEach(function (l) {
+      if (defaultsLower.indexOf(String(l.label).toLowerCase()) === -1) {
+        rows.push({ label: String(l.label), url: String(l.url), custom: true });
+      }
+    });
+    render();
+  };
+
+  window.__setSaveStatus = function (text, ok) {
+    status.textContent = text || '';
+    status.className = ok ? 'ok' : (text ? 'error' : '');
+  };
+
+  document.getElementById('addBtn').addEventListener('click', function () {
+    var nameEl = document.getElementById('newName');
+    var urlEl = document.getElementById('newUrl');
+    var name = nameEl.value.trim();
+    var url = urlEl.value.trim();
+    if (!name) { nameEl.focus(); window.__setSaveStatus('Enter an account name first', false); return; }
+    if (!url) { urlEl.focus(); window.__setSaveStatus('Enter a link first', false); return; }
+    var existing = rows.find(function (r) { return r.label.toLowerCase() === name.toLowerCase(); });
+    if (existing) { existing.url = url; } else { rows.push({ label: name, url: url, custom: true }); }
+    nameEl.value = ''; urlEl.value = '';
+    setInvalid(nameEl, false); setInvalid(urlEl, false);
+    render();
+    window.__setSaveStatus('Added "' + name + '" — click Save to keep it', true);
+  });
+
+  document.getElementById('saveBtn').addEventListener('click', function () {
+    var links = rows.filter(function (r) { return r.url; })
+                    .map(function (r) { return { label: r.label, url: r.url }; });
+    send({ type: 'settings_save', value: JSON.stringify(links) });
+  });
+</script>
+</body>
+</html>
