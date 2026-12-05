@@ -28,7 +28,10 @@ if (-not (Test-Path $InstallerPath)) {
   exit 1
 }
 
-$install = Start-Process -FilePath $InstallerPath -ArgumentList @('/S', "/D=$InstallDir") -Wait -PassThru
+# Start-Process joins ArgumentList elements into one command-line string; quote
+# the NSIS /D path because the per-user install directory contains spaces.
+$installDirArgument = '/D="' + $InstallDir + '"'
+$install = Start-Process -FilePath $InstallerPath -ArgumentList @('/S', $installDirArgument) -Wait -PassThru
 if ($install.ExitCode -ne 0) {
   Write-Error "Installer exited with $($install.ExitCode)"
   exit $install.ExitCode
