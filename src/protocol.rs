@@ -77,7 +77,7 @@ pub enum Command {
     ModelStatus,
     /// Load a GGUF file into the bundled local server.
     ModelLoad { path: String },
-    /// Switch OpenCode between cloud and local providers.
+    /// Restore the previously configured OpenCode model or switch to the local GGUF.
     ModelUse { provider: String },
     /// Stop the local model server.
     ModelStop,

@@ -1,4 +1,7 @@
-param([string]$Version = "0.1.2")
+param(
+  [string]$Version = "0.1.2",
+  [string]$ObserverSource = ""
+)
 
 $root = Split-Path -Parent $PSScriptRoot
 $stage = Join-Path $PSScriptRoot "staging"
@@ -70,23 +73,35 @@ $policyDest = Join-Path $stage "target\release\agent-policy.json"
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $policyDest) | Out-Null
 Copy-Item $policySrc $policyDest -Force
 
-# Bundle the independent Visual Observer tool (Python, no LLM).
-$observerSrc = Join-Path (Split-Path -Parent $root) "visual-observer"
-if (Test-Path $observerSrc) {
-  $observerDest = Join-Path $stage "visual-observer"
-  New-Item -ItemType Directory -Force -Path $observerDest | Out-Null
-  Get-ChildItem -Path $observerSrc -File | ForEach-Object {
-    Copy-Item $_.FullName (Join-Path $observerDest $_.Name) -Force
+# Bundle the independent Visual Observer tool (Python, no LLM). The release
+# workflow checks out its source explicitly; local staging uses the sibling
+# checkout used by the development workspace.
+if ([string]::IsNullOrWhiteSpace($ObserverSource)) {
+  $developmentSource = Join-Path (Split-Path -Parent $root) "visual-observer"
+  $bundledSource = Join-Path $root "visual-observer"
+  if (Test-Path (Join-Path $developmentSource "mcp_server.py")) {
+    $ObserverSource = $developmentSource
+  } else {
+    $ObserverSource = $bundledSource
   }
-  foreach ($dir in @("observer", "tests")) {
-    $srcDir = Join-Path $observerSrc $dir
-    if (Test-Path $srcDir) {
-      Copy-Item $srcDir (Join-Path $observerDest $dir) -Recurse -Force
-    }
-  }
-  # Never ship local consent/token/database files.
-  Get-ChildItem -Path $observerDest -Recurse -Directory -Filter "__pycache__" |
-    ForEach-Object { Remove-Item $_.FullName -Recurse -Force }
 }
+if (-not (Test-Path (Join-Path $ObserverSource "mcp_server.py"))) {
+  throw "Visual Observer source missing or incomplete: $ObserverSource"
+}
+$observerSrc = (Resolve-Path $ObserverSource).Path
+$observerDest = Join-Path $stage "visual-observer"
+New-Item -ItemType Directory -Force -Path $observerDest | Out-Null
+Get-ChildItem -Path $observerSrc -File | ForEach-Object {
+  Copy-Item $_.FullName (Join-Path $observerDest $_.Name) -Force
+}
+foreach ($dir in @("observer", "tests")) {
+  $srcDir = Join-Path $observerSrc $dir
+  if (Test-Path $srcDir) {
+    Copy-Item $srcDir (Join-Path $observerDest $dir) -Recurse -Force
+  }
+}
+# Never ship local consent/token/database files.
+Get-ChildItem -Path $observerDest -Recurse -Directory -Filter "__pycache__" |
+  ForEach-Object { Remove-Item $_.FullName -Recurse -Force }
 
 "staged $($files.Count + 1) files into $stage"

@@ -51,7 +51,7 @@
   <input id="file" type="file" accept=".gguf">
   <div class="row">
     <button class="primary" id="useLocal">Use local</button>
-    <button id="useCloud">Use cloud</button>
+    <button id="useCloud">Use configured</button>
     <button id="stop">Stop model</button>
     <label class="btn" for="file">Browse</label>
   </div>
@@ -73,7 +73,7 @@ drop.addEventListener('drop',function(e){
   if(f){ var p=f.path||''; post('model_load',p); }
 });
 document.getElementById('useLocal').addEventListener('click',function(){post('model_use','local');});
-document.getElementById('useCloud').addEventListener('click',function(){post('model_use','cloud');});
+document.getElementById('useCloud').addEventListener('click',function(){post('model_use','configured');});
 document.getElementById('stop').addEventListener('click',function(){post('model_stop','');});
 window.__setModelStatus=function(s){
   if(typeof s==='string'){ try{ s=JSON.parse(s); }catch(e){} }

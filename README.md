@@ -2,6 +2,8 @@
 
 A local Windows desktop app with an **embedded OpenCode terminal** (xterm.js + ConPTY) and a page WebView. OpenCode controls the page through MCP over stdio. You sign in yourself; the agent acts on web pages and can reach OS coordinates when `allow_outside_viewport` is enabled (the default), but terminal chrome is excluded.
 
+The installer includes the Visual Observer snapshot in `visual-observer/`. Its canonical source is maintained in the adjacent `tools/visual-observer` project. Source maintainers should run `installer/sync-visual-observer.ps1` before preparing a release; the release workflow packages that checked-in snapshot without requiring access to the private source repository.
+
 ## Shared files drawer
 
 Click **Files** in the terminal header to open a drawer over the right page panel. It lists `%USERPROFILE%\Agent Browser\shared`, previews UTF-8 text files in-app, and accepts dragged text files (max 2 MB) — no external app, popup, or new tab. The agent uses the `browser_shared_*` MCP tools on the same sandboxed folder; paths outside it are refused, and `browser_files {open:true}` shows or hides the drawer for the user.
@@ -49,7 +51,7 @@ Verified on Rust 1.99.1 / Windows 11 / WebView2 157.
    - `browser_new_tab {url?}`, `browser_back`, `browser_forward`, `browser_reload` — open a tab, navigate history, or reload. New tabs create a real WebView, so there is no tab cap.
    - `browser_policy {reload?}` — read the autonomy policy; set `reload:true` after editing the file to apply changes immediately.
    - `browser_focus` — bring the harness window forward. Focus is best-effort and never blocks input tools.
-   - `browser_model_status`, `browser_model_load {path}`, `browser_model_use {provider}`, `browser_model_stop` — host a local GGUF and switch OpenCode between local and cloud.
+   - `browser_model_status`, `browser_model_load {path}`, `browser_model_use {provider}`, `browser_model_stop` — host a local GGUF and switch between it and the model already configured in OpenCode.
    - `browser_search {query,engine?}` — URL-encoded web search (one call). `browser_hover {id}` — hover an element and refresh layout. `browser_help {tool?}` — usage recipes and JSON examples.
    - `browser_act {steps}` — run a short validated browser sequence in one MCP call (fewer model turns). Code Mode `execute` can batch independent reads.
     - `browser_shared_dir`, `browser_shared_list {path}`, `browser_shared_read {path}`, `browser_shared_write {path,text}` — sandboxed files at `%USERPROFILE%\Agent Browser\shared` for exchanging notes and results with the agent. Paths are relative; `..`/absolute paths are refused and files are capped at 2 MB. Do not store credentials there.
@@ -60,7 +62,7 @@ Verified on Rust 1.99.1 / Windows 11 / WebView2 157.
 
 ## Local model (confidential work)
 
-Click **+ Model** in the terminal header to open the draggable model panel, then drop a `.gguf` onto it (or click to browse). The harness extracts its bundled, hash-verified llama.cpp CPU runtime and serves the model at `http://127.0.0.1:8080` — loopback only, nothing leaves the machine. Use **Use local** / **Use cloud** to switch OpenCode providers; the harness writes the matching config and reloads OpenCode. You can still type in the shell manually at any time.
+Click **+ Model** in the terminal header to open the draggable model panel, then drop a `.gguf` onto it (or click to browse). The harness extracts its bundled, hash-verified llama.cpp CPU runtime and serves the model at `http://127.0.0.1:8080` — loopback only. The default harness config inherits the provider/model selected in your OpenCode configuration (`opencode.jsonc` or `.opencode/opencode.jsonc`); no single cloud provider is required. `opencode.cloud.jsonc` is only an optional NVIDIA example profile and is not the default. Use **Use local** to switch to the GGUF, then **Use configured** to restore the model you were using before. You can still type in the shell manually at any time.
 
 A small 2B model may not reliably emit tool calls, so local mode is best for confidential drafting rather than full agent automation.
 

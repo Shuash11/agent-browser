@@ -109,6 +109,7 @@ struct LayoutEntry {
     id: String,
     tag: String,
     role: String,
+    input_type: String,
     label: String,
     /// Screen (physical display) coordinates; kept for compatibility.
     sx: i32,
@@ -139,6 +140,27 @@ fn layout_json(cache: &LayoutCache) -> String {
         "elements": cache.entries,
     })
     .to_string()
+}
+
+fn tab_snapshot(
+    titles: &[String],
+    urls: &[String],
+    closed: &[bool],
+    active: usize,
+) -> Vec<crate::protocol::TabInfo> {
+    (0..titles.len().min(urls.len()).min(closed.len()))
+        .filter(|index| !closed[*index])
+        .map(|index| crate::protocol::TabInfo {
+            index,
+            title: titles[index].clone(),
+            url: urls[index].clone(),
+            active: index == active,
+        })
+        .collect()
+}
+
+fn screen_dimensions(width: f64, height: f64, rx: f64, ry: f64) -> (i32, i32) {
+    ((width * rx).round() as i32, (height * ry).round() as i32)
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -639,23 +661,78 @@ pub fn script_ok(raw: &str) -> bool {
 }
 
 fn page_text_js() -> String {
-    "(function(){return JSON.stringify({title:document.title,url:location.href,\
-     text:(document.body&&document.body.innerText||'')});})()".to_string()
+    let controls_js = page_elements_js();
+    let mut js = String::from("(function(){var scan=JSON.parse(");
+    js.push_str(&controls_js);
+    js.push_str(
+        r#");var rawText='';var root=document.body;
+        if(root){
+          var skipped={INPUT:1,TEXTAREA:1,SELECT:1,OPTION:1,SCRIPT:1,STYLE:1,NOSCRIPT:1,TEMPLATE:1};
+          var blocks={ADDRESS:1,ARTICLE:1,ASIDE:1,BLOCKQUOTE:1,DIV:1,DL:1,FIELDSET:1,FIGCAPTION:1,FIGURE:1,FOOTER:1,FORM:1,H1:1,H2:1,H3:1,H4:1,H5:1,H6:1,HEADER:1,HR:1,LI:1,MAIN:1,NAV:1,OL:1,P:1,PRE:1,SECTION:1,TABLE:1,TR:1,UL:1};
+          var parts=[];
+          function visible(el){
+            for(var p=el;p;p=p.parentElement){
+              var style=getComputedStyle(p);
+              if(style.display==='none'||style.visibility==='hidden'||style.visibility==='collapse'||style.opacity==='0')return false;
+            }
+            return true;
+          }
+          function newline(){
+            if(parts.length&&!String(parts[parts.length-1]).endsWith('\n'))parts.push('\n');
+          }
+          function walk(node){
+            if(node.nodeType===3){
+              if(node.parentElement&&visible(node.parentElement))parts.push(node.nodeValue||'');
+              return;
+            }
+            if(node.nodeType!==1)return;
+            var tag=node.tagName;
+            if(skipped[tag]||!visible(node))return;
+            if(tag==='BR'){newline();return;}
+            var block=!!blocks[tag];
+            if(block)newline();
+            for(var child=node.firstChild;child;child=child.nextSibling)walk(child);
+            if(block)newline();
+          }
+          walk(root);
+          rawText=parts.join('').replace(/[ \t]*\n[ \t]*/g,'\n').replace(/\n{3,}/g,'\n\n').trim();
+        }
+        var textTruncated=rawText.length>200000;
+        var text=rawText.slice(0,200000);
+        return JSON.stringify({title:document.title,url:location.href,text:text,
+          text_truncated:textTruncated,innerWidth:scan.innerWidth,innerHeight:scan.innerHeight,
+          controls_truncated:(scan.elements||[]).length>500,
+          elements:(scan.elements||[]).slice(0,500)});
+      })()"#,
+    );
+    js
 }
 
 fn page_elements_js() -> String {
-    "(function(){var out=[];var els=document.querySelectorAll(\
-     'a,button,input,textarea,select,[role=button],[role=link],[role=textbox],[onclick]');\
-     for(var i=0;i<els.length;i++){var e=els[i];var r=e.getBoundingClientRect();\
-     if(r.width<2||r.height<2||r.bottom<0||r.top>window.innerHeight)continue;\
-     var s=getComputedStyle(e);if(s.visibility==='hidden'||s.display==='none'||s.opacity==='0')continue;\
-     var label=(e.innerText||e.value||e.getAttribute('aria-label')||e.placeholder||'');\
-     out.push({tag:e.tagName,role:e.getAttribute('role')||'',\
-     label:String(label).trim(),\
-     x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2),\
-     w:Math.round(r.width),h:Math.round(r.height)});\
-     }\
-     return JSON.stringify({innerWidth:window.innerWidth,innerHeight:window.innerHeight,elements:out});})()"
+    r#"(function(){var out=[];var els=document.querySelectorAll(
+     'a,button,input,textarea,select,[role=button],[role=link],[role=textbox],[onclick],[contenteditable="true"],div[role=textbox]');
+     for(var i=0;i<els.length;i++){var e=els[i],r=e.getBoundingClientRect();
+     if(r.width<2||r.height<2||r.bottom<0||r.top>window.innerHeight)continue;
+     var s=getComputedStyle(e);if(s.visibility==='hidden'||s.display==='none'||s.opacity==='0')continue;
+     var tag=e.tagName,role=e.getAttribute('role')||'';
+     var inputType=tag==='INPUT'?String(e.getAttribute('type')||'text').toLowerCase():'';
+     var editable=tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT'||e.isContentEditable||role==='textbox';
+     var label='';
+     if(inputType==='password'){label='[password field]';}
+     else{
+       label=e.getAttribute('aria-label')||e.getAttribute('placeholder')||e.getAttribute('title')||
+         e.getAttribute('name')||e.id||'';
+       if(!label&&e.labels&&e.labels.length){
+         label=Array.prototype.map.call(e.labels,function(l){return l.innerText||l.textContent||''}).join(' ');
+       }
+       if(!label&&!editable)label=e.innerText||'';
+     }
+     out.push({id:'e'+(out.length+1),tag:tag,role:role,input_type:inputType,
+       label:String(label).trim().slice(0,200),
+       x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2),
+       w:Math.round(r.width),h:Math.round(r.height)});
+     }
+     return JSON.stringify({innerWidth:window.innerWidth,innerHeight:window.innerHeight,elements:out});})()"#
         .to_string()
 }
 
@@ -666,7 +743,12 @@ fn scroll_into_view_js(text: &str) -> String {
          var els=document.querySelectorAll('button,a,input,textarea,select,[role=button],[role=link],h1,h2,h3,h4,h5,h6,li,td,th,label,p,span');\
          var best=null,bestArea=Infinity,bestText='';\
          for(var i=0;i<els.length;i++){{var e=els[i];\
-         var t=(e.innerText||e.value||e.getAttribute('aria-label')||'').trim();\
+          var type=(e.tagName==='INPUT'?String(e.getAttribute('type')||'').toLowerCase():'');\
+          if(type==='password')continue;\
+          var editable=e.tagName==='INPUT'||e.tagName==='TEXTAREA'||e.tagName==='SELECT'||\
+            e.isContentEditable||e.getAttribute('role')==='textbox';\
+          var t=(e.getAttribute('aria-label')||e.getAttribute('placeholder')||e.getAttribute('title')||\
+            (!editable?(e.innerText||''):'')).trim();\
          if(!t||t.toLowerCase().indexOf(needle)<0)continue;\
          var r=e.getBoundingClientRect();var area=r.width*r.height;\
          if(area>0&&area<bestArea){{best=e;bestArea=area;bestText=t;}}}}\
@@ -908,10 +990,32 @@ if (document.readyState === 'loading') {
 /// OpenCode may resolve relative MCP commands/cwd against the workspace
 /// rather than the config file. Rewrite them to absolute app paths at startup
 /// so the agent-browser and observer bridges always launch.
+fn visual_observer_script(root: &Path) -> PathBuf {
+    let bundled = root.join("visual-observer").join("mcp_server.py");
+    if root.join("Cargo.toml").is_file() {
+        if let Some(parent) = root.parent() {
+            let development = parent.join("visual-observer").join("mcp_server.py");
+            if development.is_file() {
+                return development;
+            }
+        }
+    }
+    if bundled.is_file() {
+        return bundled;
+    }
+    if let Some(parent) = root.parent() {
+        let development = parent.join("visual-observer").join("mcp_server.py");
+        if development.is_file() {
+            return development;
+        }
+    }
+    bundled
+}
+
 fn normalize_mcp_paths(root: &Path) {
     let root_text = root.to_string_lossy().replace('\\', "/");
     let exe = format!("{root_text}/target/release/agent-browser.exe");
-    let observer = format!("{root_text}/visual-observer/mcp_server.py");
+    let observer = visual_observer_script(root).to_string_lossy().replace('\\', "/");
     for name in [
         "opencode.jsonc",
         ".opencode/opencode.jsonc",
@@ -1393,12 +1497,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                 crate::ipc::UserEvent::Ipc { mut cmd, reply } => {
                     if matches!(cmd, crate::protocol::Command::ListTabs) {
                         controller.log_command(&cmd, true);
-                        let list: Vec<crate::protocol::TabInfo> = titles.iter()
-                            .zip(urls.iter()).enumerate()
-                            .filter(|(i, _)| !closed[*i])
-                            .map(|(i, (t, u))| crate::protocol::TabInfo {
-                                index: i, title: t.clone(), url: u.clone(), active: i == active,
-                            }).collect();
+                        let list = tab_snapshot(&titles, &urls, &closed, active);
                         let _ = reply.send(crate::protocol::Response::Tabs { tabs: list });
                         return;
                     }
@@ -2193,7 +2292,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         let _ = reply.send(response);
                         return;
                     }
-                    let is_scan = kind == "page_elements" || kind == "layout";
+                    let is_scan = kind == "page_elements" || kind == "layout" || kind == "page_text";
                     let converted = if is_scan {
                         match serde_json::from_str::<serde_json::Value>(&text) {
                             Ok(raw) => {
@@ -2225,6 +2324,14 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                                             el["screen_y"] = serde_json::json!(screen_y);
                                             el["page_x"] = serde_json::json!(x as i32);
                                             el["page_y"] = serde_json::json!(y as i32);
+                                            if let (Some(w), Some(h)) = (
+                                                el.get("w").and_then(|n| n.as_f64()),
+                                                el.get("h").and_then(|n| n.as_f64()),
+                                            ) {
+                                                let (screen_w, screen_h) = screen_dimensions(w, h, rx, ry);
+                                                el["screen_w"] = serde_json::json!(screen_w);
+                                                el["screen_h"] = serde_json::json!(screen_h);
+                                            }
                                         }
                                     }
                                 }
@@ -2241,7 +2348,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         serde_json::Value::String(text)
                     };
                     // WebView2 serializes the JS string result; unwrap once.
-                    let converted = match converted {
+                    let mut converted = match converted {
                         serde_json::Value::String(s) => {
                             serde_json::from_str::<serde_json::Value>(&s)
                                 .unwrap_or(serde_json::Value::Null)
@@ -2254,9 +2361,11 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         if let Some(elements) = converted.get("elements").and_then(|e| e.as_array()) {
                             for (n, el) in elements.iter().enumerate() {
                                 entries.push(LayoutEntry {
-                                    id: format!("e{}", n + 1),
+                                    id: el.get("id").and_then(|v| v.as_str())
+                                        .map(str::to_string).unwrap_or_else(|| format!("e{}", n + 1)),
                                     tag: el.get("tag").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                                     role: el.get("role").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                                    input_type: el.get("input_type").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                                     label: el.get("label").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                                     sx: el.get("sx").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
                                     sy: el.get("sy").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
@@ -2283,6 +2392,17 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                             text: layout_json(&layout_cache),
                         });
                         return;
+                    }
+
+                    if kind == "page_text" {
+                        if let Some(snapshot) = converted.as_object_mut() {
+                            snapshot.insert("active_tab".into(), serde_json::json!(active));
+                            snapshot.insert(
+                                "tabs".into(),
+                                serde_json::json!(tab_snapshot(&titles, &urls, &closed, active)),
+                            );
+                            snapshot.insert("safe_control_labels".into(), serde_json::json!(true));
+                        }
                     }
 
                     // page_text and scroll_into_view both return a JSON object
@@ -2582,6 +2702,7 @@ mod tests {
     fn layout_entries_expose_explicit_coordinate_spaces() {
         let entry = super::LayoutEntry {
             id: "e1".into(), tag: "DIV".into(), role: "textbox".into(),
+            input_type: String::new(),
             label: "Prompt".into(), sx: 100, sy: 200, screen_x: 100,
             screen_y: 200, page_x: 50, page_y: 60, w: 30, h: 20,
         };
@@ -2589,6 +2710,82 @@ mod tests {
         assert_eq!(json["sx"], 100);
         assert_eq!(json["screen_x"], 100);
         assert_eq!(json["page_x"], 50);
+    }
+
+    #[test]
+    fn tab_snapshot_contains_only_open_tabs_and_marks_active_index() {
+        let rows = super::tab_snapshot(
+            &["One".into(), "Closed".into(), "Three".into()],
+            &["https://one.test".into(), "about:blank".into(), "https://three.test".into()],
+            &[false, true, false],
+            2,
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].index, 0);
+        assert!(!rows[0].active);
+        assert_eq!(rows[1].index, 2);
+        assert!(rows[1].active);
+    }
+
+    #[test]
+    fn dom_control_labels_never_read_field_values() {
+        let controls = super::page_elements_js();
+        let scroll = super::scroll_into_view_js("Continue");
+        assert!(!controls.contains(".value"));
+        assert!(!scroll.contains(".value"));
+        assert!(controls.contains("[password field]"));
+        assert!(controls.contains("aria-label"));
+        assert!(controls.contains("!editable"));
+        assert!(scroll.contains("type==='password'"));
+    }
+
+    #[test]
+    fn page_text_uses_safe_controls_and_includes_visible_draft_text() {
+        let js = super::page_text_js();
+        assert!(js.contains("scan.elements"));
+        assert!(js.contains("TEXTAREA:1"));
+        assert!(js.contains("SELECT:1"));
+        assert!(js.contains("OPTION:1"));
+        assert!(js.contains("walk(root)"));
+        assert!(js.contains("textTruncated"));
+        assert!(js.contains("slice(0,200000)"));
+        assert!(js.contains("controls_truncated"));
+        assert!(js.contains("slice(0,500)"));
+        assert!(!js.contains("document.body&&document.body.innerText"));
+        assert!(!js.contains(".value"));
+    }
+
+    #[test]
+    fn dom_control_dimensions_are_scaled_to_physical_pixels() {
+        assert_eq!(super::screen_dimensions(100.0, 40.0, 1.5, 1.25), (150, 50));
+    }
+
+    #[test]
+    fn observer_script_resolves_bundled_and_development_layouts() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "ab-observer-path-{}-{nonce}",
+            std::process::id()
+        ));
+        let tools = base.join("tools");
+        let app = tools.join("agent-browser");
+        let sibling_observer = tools.join("visual-observer").join("mcp_server.py");
+        let bundled_observer = app.join("visual-observer").join("mcp_server.py");
+        std::fs::create_dir_all(sibling_observer.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(bundled_observer.parent().unwrap()).unwrap();
+        std::fs::write(&sibling_observer, "").unwrap();
+        std::fs::write(&bundled_observer, "").unwrap();
+
+        std::fs::write(app.join("Cargo.toml"), "").unwrap();
+        assert_eq!(super::visual_observer_script(&app), sibling_observer);
+        std::fs::remove_file(app.join("Cargo.toml")).unwrap();
+        assert_eq!(super::visual_observer_script(&app), bundled_observer);
+        std::fs::remove_file(&bundled_observer).unwrap();
+        assert_eq!(super::visual_observer_script(&app), sibling_observer);
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]

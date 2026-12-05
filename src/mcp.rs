@@ -234,7 +234,7 @@ pub struct ModelPathParams {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ModelProviderParams {
-    /// cloud or local
+    /// configured (cloud is a legacy alias) or local.
     pub provider: String,
 }
 
@@ -293,7 +293,7 @@ fn help_json(filter: Option<&str>) -> String {
         ("browser_click_id", "DOM-click an element by ID (no cursor movement).", "{\"id\":\"e3\"}"),
         ("browser_type_id", "Fill an input or contenteditable by layout ID.", "{\"id\":\"e5\",\"text\":\"hello\"}"),
         ("browser_fill", "Fill a textbox by placeholder/label; auto-scrolls into view.", "{\"target\":\"Message\",\"text\":\"hello\"}"),
-        ("browser_page_text", "Read page title, URL and text.", "{}"),
+        ("browser_page_text", "Read the active tab's title, URL, text, safe control labels and tab metadata. Never reads field values or switches tabs.", "{}"),
         ("browser_page_elements", "Raw interactive element list.", "{}"),
         ("browser_hover", "Hover an element by ID and refresh layout.", "{\"id\":\"e4\"}"),
         ("browser_search", "Search the web in a NEW tab; query is encoded for you.", "{\"query\":\"local model guide\"}"),
@@ -318,7 +318,7 @@ fn help_json(filter: Option<&str>) -> String {
         ("browser_policy", "Read policy; reload=true re-reads file.", "{\"reload\":false}"),
         ("browser_model_status", "Read local model status.", "{}"),
         ("browser_model_load", "Load a .gguf and switch to local.", "{\"path\":\"C:\\\\models\\\\m.gguf\"}"),
-        ("browser_model_use", "Switch cloud or local provider.", "{\"provider\":\"cloud\"}"),
+        ("browser_model_use", "Use the configured OpenCode provider or the local GGUF provider.", "{\"provider\":\"configured\"}"),
         ("browser_model_stop", "Stop the local model server.", "{}"),
         ("browser_help", "Show this reference; filter by tool name.", "{\"tool\":\"browser_click_id\"}"),
         ("browser_scroll", "Scroll at a point (dy>0 down).", "{\"x\":800,\"y\":400,\"dx\":0,\"dy\":300}"),
@@ -526,7 +526,7 @@ impl BrowserService {
         }).await)
     }
 
-    #[tool(description = "Read page title, URL and text. {}")]
+    #[tool(description = "Read the active tab's title, URL, visible text (including visible editable drafts), safe control labels and tab metadata. Never reads input/password values or switches tabs. {}")]
     async fn browser_page_text(&self) -> Result<String, McpError> {
         pack(ipc::call(Command::PageText).await)
     }
@@ -617,7 +617,7 @@ impl BrowserService {
         pack(ipc::call(Command::ModelLoad { path: p.path }).await)
     }
 
-    #[tool(description = "Switch provider. {\"provider\":\"cloud\"}")]
+    #[tool(description = "Use the configured OpenCode provider (configured; legacy alias cloud) or the local GGUF provider. {\"provider\":\"configured\"}")]
     async fn browser_model_use(
         &self,
         Parameters(p): Parameters<ModelProviderParams>,

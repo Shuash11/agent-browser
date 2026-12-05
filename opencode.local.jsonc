@@ -3,7 +3,7 @@
   "instructions": [
     "HARNESS.md"
   ],
-  "model": "local/local-model",
+  "model": "agent-browser-local/local-model",
   "providers": {
     "nvidia-glm": {
       "name": "NVIDIA GLM",
@@ -41,7 +41,7 @@
         }
       }
     },
-    "local": {
+    "agent-browser-local": {
       "name": "Local GGUF (llama.cpp)",
       "package": "@opencode/ai/providers/openai-compatible",
       "settings": {
@@ -76,10 +76,10 @@
       "agent-browser": {
         "type": "local",
         "command": [
-          "C:/projects/workflow/video-agent-local-opencode-v2/video-agent-local/tools/agent-browser/target/release/agent-browser.exe",
+          "./target/release/agent-browser.exe",
           "mcp"
         ],
-        "cwd": "C:/projects/workflow/video-agent-local-opencode-v2/video-agent-local/tools/agent-browser",
+        "cwd": ".",
         "timeout": {
           "startup": 45000,
           "execution": 180000
@@ -89,9 +89,9 @@
         "type": "local",
         "command": [
           "python",
-          "C:/projects/workflow/video-agent-local-opencode-v2/video-agent-local/tools/agent-browser/visual-observer/mcp_server.py"
+          "./visual-observer/mcp_server.py"
         ],
-        "cwd": "C:/projects/workflow/video-agent-local-opencode-v2/video-agent-local/tools/agent-browser",
+        "cwd": ".",
         "timeout": {
           "startup": 15000,
           "execution": 30000

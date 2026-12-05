@@ -7,6 +7,7 @@ The user can see this session in the left panel while a Chromium-based page sits
 
 - The window title is "Agent Browser — embedded OpenCode".
 - The left panel is a plain shell (xterm.js + ConPTY) opened in the app directory. OpenCode does **not** start automatically. Run `opencode-harness C:\path\to\project` to start it with the harness config and your project. `AGENT_BROWSER_HARNESS=1` and `HARNESS.md` confirm you are inside the app. The right panel is the user's page (WebView2).
+- The default harness config inherits the provider/model selected in your OpenCode configuration (`opencode.jsonc` or `.opencode/opencode.jsonc`). `opencode.cloud.jsonc` is only an optional NVIDIA example profile; do not assume NVIDIA is active.
 - An 8 px draggable divider separates them. The user can dock your panel left or bottom.
 - Your cwd is the Agent Browser app directory; you can read its source and this file.
 - Never claim you are running in a normal shell.
@@ -15,7 +16,7 @@ The user can see this session in the left panel while a Chromium-based page sits
 
 Use the MCP tools provided by the `agent-browser` server:
 
-- `browser_page_text` — the page as plain text (cheap). Use this first to read content.
+- `browser_page_text` — active-tab title, URL, visible text, safe control labels, and tab metadata (cheap). It may include visible editable drafts but never field/password values, and it never switches tabs.
 - `browser_layout` — **preferred**. The harness caches every visible interactive element with a stable ID (`e1`, `e2`, …), label, and screen coordinates (`sx`, `sy`). Call it once, then act by ID.
 - `browser_click_id {id}` and `browser_type_id {id,text}` — act on a cached layout ID in one call. IDs refresh automatically when the page, scroll, window, or tab changes; call `browser_layout {refresh:true}` only if an ID is rejected.
 - `browser_page_elements` — raw element list; use only when you need extra detail beyond the cached layout.
@@ -26,7 +27,7 @@ Use the MCP tools provided by the `agent-browser` server:
 - `browser_new_tab {url?}` — open a new tab (creates a real WebView, no tab cap). `browser_back`, `browser_forward`, `browser_reload` — history / reload.
 - `browser_list_tabs`, `browser_focus_tab`, `browser_close_tab {index}` — switch or close tabs, including the last one.
 - `browser_policy {reload?}` — read the autonomy policy; use `reload:true` after the user edits the file. `browser_focus` — bring the window forward if input lands elsewhere.
-- `browser_model_status`, `browser_model_load {path}`, `browser_model_use {provider}`, `browser_model_stop` — local GGUF hosting and cloud/local provider switching. The user opens the panel with "+ Model".
+- `browser_model_status`, `browser_model_load {path}`, `browser_model_use {provider}`, `browser_model_stop` — local GGUF hosting and switching between it and the user's configured OpenCode provider. The user opens the panel with "+ Model".
 - `browser_shared_dir` / `browser_shared_list {path}` / `browser_shared_read {path}` / `browser_shared_write {path,text}` — a sandboxed shared-files area at `%USERPROFILE%\Agent Browser\shared`. Use it for notes, drafts, and downloads you want to exchange with the user; paths are relative, `..` and absolute paths are refused, max 2 MB per file, never store credentials there.
 - `visual-observer` MCP tools (`observer_*`) — read desktop-level state/events from the independent Visual Observer service; it never clicks or types. Start it with `start-visual-observer.cmd` and grant consent first.
 - `browser_dock` — dock the terminal left or bottom when the user asks
@@ -37,7 +38,7 @@ Use the MCP tools provided by the `agent-browser` server:
 Do not invent strategies. Use these fixed recipes:
 
 1. **Search:** call `browser_search {"query":"..."}` — never build a search URL yourself. It opens a new tab by default, preserving whatever the user is viewing.
-2. **Read a page:** call `observer_get_page_text {}` first — it reads the live page through the observer and records the observation. If it says `supported: false` (canvas/WebGL), call `browser_screenshot` and tell the user; do not claim the page has no content. `browser_page_text {}` remains a fast fallback inside the harness.
+2. **Read a page:** call `observer_get_page_text {}` first — it reads the active tab through the observer and records the observation. If it says `supported: false` (canvas/WebGL), call `browser_screenshot` and tell the user; do not claim the page has no content. `browser_page_text {}` is a fast active-tab fallback and includes safe control labels, tab metadata, and visible editable drafts, but never field/password values.
 3. **Click:** call `browser_click_id {"id":"eN"}` with an ID from `browser_layout`. ID clicks are DOM-targeted — exact element, no cursor movement. For contenteditable editors (e.g. Google Flow's prompt box), canvas, drag, or hover-dependent UI, use a real-mouse click at the layout's **`sx`/`screen_x`, `sy`/`screen_y`** — not page `x`/`y` and not screenshot pixels. `browser_click {"x":..., "y":..., "space":"page"}` also accepts `page_x`/`page_y` or screenshot pixels and converts them.
 4. **Stale ID:** `browser_click_id` / `browser_type_id` rescan automatically while `fresh_layout_actions` is on. If an ID is rejected, call `browser_layout {"refresh":true}`, then retry with the new ID.
 5. **Hover:** call `browser_hover {"id":"eN"}`, then `browser_layout {"refresh":true}`, then click the revealed menu by ID.
@@ -45,7 +46,7 @@ Do not invent strategies. Use these fixed recipes:
 7. **Unsure about arguments:** call `browser_help {"tool":"browser_click_id"}` — it returns the exact JSON shape.
 8. **Tabs:** the tab bar is horizontal at the top. To "click" a tab, use `browser_focus_tab {"index":N}` (0-based, left to right); `browser_list_tabs` shows current tabs. The overflow menu holds tabs that don't fit.
 9. **Batch to save time:** use one Code Mode `execute` call for several independent reads, and `browser_act {"steps":[...]}` for a short sequential browser sequence. Fewer tool calls means fewer model turns.
-10. **Observer → action:** the observer is desktop-UIA only — it cannot see Agent Browser page content, so use `browser_layout` for in-page work. `observer_get_actionable_elements` drops stale entries and says `scope: desktop_uia_only`; `observer_get_current_state` may list stale elements — ignore them. For one-call planning, call `observer_plan_action {"goal":"click Continue"}` — it refreshes observation and returns `{tool,args,verified_region}`; execute the returned tool yourself (the observer never clicks). UIA elements use `browser_click {x,y}`, harness DOM elements use `browser_click_id`. Never treat a UIA ID as a layout ID. To verify an action: call `observer_mark_action_baseline {region:[x,y,w,h]}` BEFORE acting, then `observer_verify_action {region:[x,y,w,h]}` after; check `region_diff.changed_ratio`.
+10. **Observer → action:** the observer sees eligible desktop UIA windows plus a safe DOM snapshot of the active Agent Browser tab; it never switches tabs or reads background-tab contents. Input values are not exposed; visible contenteditable drafts may appear in page text. `observer_get_actionable_elements` includes fresh UIA and active-tab DOM items and marks their source; ignore stale entries. For one-call planning, call `observer_plan_action {"goal":"click Continue"}` — it refreshes observation and returns `{tool,args,verified_region}`; execute the returned tool yourself (the observer never clicks). UIA elements use `browser_click {x,y}`, harness DOM elements use `browser_click_id`. Never treat a UIA ID as a layout ID. To verify an action: call `observer_mark_action_baseline {region:[x,y,w,h]}` BEFORE acting, then `observer_verify_action {region:[x,y,w,h]}` after; check `region_diff.changed_ratio`.
 11. **Shared files:** call `browser_shared_dir {}` once to learn the folder path, then `browser_shared_list/read/write` with relative paths. Tell the user the path when you save a file. The user opens the **Files** button in the terminal header to show a drawer over the right page panel; they can drag text files into it to add them to the shared folder, or click a listed file to preview it in-app (no popup, no new tab). You can show/hide it with `browser_files {"open":true|false}`.
 12. **Never** type a credential. That is the one hard block.
 

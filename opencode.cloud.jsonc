@@ -1,3 +1,7 @@
+// OPTIONAL NVIDIA EXAMPLE PROFILE - not the default harness configuration.
+// The default harness inherits the provider/model selected in the user's
+// OpenCode config (opencode.jsonc or .opencode/opencode.jsonc).
+// Opt in only by explicitly selecting or copying this profile.
 {
   "$schema": "https://opencode.ai/config.json",
   "instructions": [
@@ -76,10 +80,10 @@
       "agent-browser": {
         "type": "local",
         "command": [
-          "C:/projects/workflow/video-agent-local-opencode-v2/video-agent-local/tools/agent-browser/target/release/agent-browser.exe",
+          "./target/release/agent-browser.exe",
           "mcp"
         ],
-        "cwd": "C:/projects/workflow/video-agent-local-opencode-v2/video-agent-local/tools/agent-browser",
+        "cwd": ".",
         "timeout": {
           "startup": 45000,
           "execution": 180000
@@ -89,9 +93,9 @@
         "type": "local",
         "command": [
           "python",
-          "C:/projects/workflow/video-agent-local-opencode-v2/video-agent-local/tools/agent-browser/visual-observer/mcp_server.py"
+          "./visual-observer/mcp_server.py"
         ],
-        "cwd": "C:/projects/workflow/video-agent-local-opencode-v2/video-agent-local/tools/agent-browser",
+        "cwd": ".",
         "timeout": {
           "startup": 15000,
           "execution": 30000
