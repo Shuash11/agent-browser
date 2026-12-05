@@ -7,22 +7,60 @@
 <link rel="stylesheet" href="icons.css">
 <style>
   html, body { overflow: hidden; }
-  #bar { height:100%; display:flex; align-items:center; gap:var(--space-2);
-         padding:0 var(--space-3); background:var(--surface);
-         border-bottom:1px solid var(--line); }
-  .nav { width:30px; height:28px; padding:0; font-size:14px; border-radius:var(--radius-sm);
-         display:flex; align-items:center; justify-content:center; }
-  .nav .icon { width:15px; height:15px; }
-  #url { flex:1; min-width:0; height:28px; padding:0 var(--space-3);
-         background:var(--surface-raised); color:var(--text); border:1px solid var(--line);
-         border-radius:14px; font-family:var(--sans); font-size:12px; outline:none;
-         transition:border-color var(--t), background var(--t); }
-  #url:focus { border-color:var(--accent); background:var(--bg); }
-  #url[aria-invalid="true"] { border-color:var(--danger); }
-  #status { width:16px; color:var(--muted); font-size:11px; flex:none; }
-  @media (max-width:520px) {
-    .nav { width:26px; }
-    #bar { padding:0 var(--space-2); gap:var(--space-1); }
+  #bar {
+    height: 100%; display: flex; align-items: center; gap: 6px;
+    padding: 0 var(--space-3);
+    background: linear-gradient(180deg, var(--surface-solid), var(--bg-2));
+    border-bottom: 1px solid var(--line);
+  }
+  .nav {
+    width: 32px; height: 30px; padding: 0; flex: none;
+    display: flex; align-items: center; justify-content: center;
+    border-radius: var(--radius-sm); color: var(--muted);
+    background: transparent; border-color: transparent;
+  }
+  .nav .icon { width: 15px; height: 15px; }
+  .nav:hover { background: var(--surface-hover); border-color: var(--line); color: var(--text); }
+  .nav:active { color: var(--accent); }
+
+  .url-wrap {
+    flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px;
+    height: 30px; padding: 0 12px; margin: 0 6px;
+    background: var(--bg); border: 1px solid var(--line);
+    border-radius: var(--pill);
+    transition: border-color var(--t), box-shadow var(--t), background var(--t);
+  }
+  .url-wrap:focus-within {
+    border-color: rgba(10,132,255,0.6);
+    box-shadow: var(--shadow-glow);
+    background: #151517;
+  }
+  .url-wrap .i-search { width: 13px; height: 13px; color: var(--muted); flex: none; }
+  #url {
+    flex: 1; min-width: 0; height: 100%; padding: 0;
+    background: transparent; color: var(--text); border: 0; outline: none;
+    font-family: var(--sans); font-size: 12px;
+  }
+  #url::placeholder { color: var(--muted-2); }
+  #url:focus-visible { box-shadow: none; }
+
+  #status {
+    flex: none; display: flex; align-items: center; gap: 6px;
+    color: var(--muted); font-size: 10px; font-family: var(--mono);
+    max-width: 140px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  }
+  #status::before {
+    content: ''; width: 6px; height: 6px; border-radius: 50%;
+    background: var(--muted-2); flex: none;
+  }
+  #status.busy::before { background: var(--warning); box-shadow: 0 0 8px rgba(255,214,10,0.5); }
+  #status.ok::before { background: var(--success); box-shadow: 0 0 8px rgba(48,209,88,0.5); }
+  #status.error::before { background: var(--danger); }
+  #url[aria-invalid="true"] { color: var(--danger); }
+  @media (max-width: 520px) {
+    .nav { width: 26px; }
+    #bar { padding: 0 var(--space-2); gap: 2px; }
+    .url-wrap { margin: 0 2px; }
   }
 </style>
 </head>
@@ -32,7 +70,10 @@
   <button class="nav" id="fwd" title="Forward" aria-label="Forward"><span class="icon i-arrow-right"></span></button>
   <button class="nav" id="reload" title="Reload" aria-label="Reload"><span class="icon i-rotate-cw"></span></button>
   <button class="nav" id="home" title="Home" aria-label="Home"><span class="icon i-house"></span></button>
-  <input id="url" aria-label="Address bar" placeholder="Search or enter a URL" autocomplete="off" spellcheck="false">
+  <div class="url-wrap">
+    <span class="icon i-search" aria-hidden="true"></span>
+    <input id="url" aria-label="Address bar" placeholder="Search or enter a URL" autocomplete="off" spellcheck="false">
+  </div>
   <span id="status" role="status" aria-live="polite"></span>
 </div>
 <script>
@@ -42,6 +83,7 @@
   document.getElementById('reload').onclick = function () { send({ type: 'reload' }); };
   document.getElementById('home').onclick = function () { send({ type: 'home' }); };
   var input = document.getElementById('url');
+  var status = document.getElementById('status');
   input.addEventListener('keydown', function (e) {
     if (e.key === 'Enter') { send({ type: 'navigate', url: input.value }); }
   });
@@ -50,9 +92,11 @@
   window.__setUrl = function (u) {
     input.value = u;
     input.setAttribute('aria-invalid', 'false');
+    status.className = '';
   };
   window.__setStatus = function (s) {
-    document.getElementById('status').textContent = s;
+    status.textContent = s || '';
+    status.className = s ? (/fail|error|invalid|blocked/i.test(s) ? 'error' : 'busy') : '';
     input.setAttribute('aria-invalid', s ? 'true' : 'false');
   };
 </script>

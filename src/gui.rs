@@ -804,28 +804,30 @@ try {
   var sr = host.attachShadow({ mode: 'open' });
   sr.innerHTML = '<style>' +
     ':host{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;font-size:12px;}' +
-    '.d{height:100%;display:flex;flex-direction:column;background:#1e1e1e;color:#f5f5f7;border-left:1px solid #3a3a3c;box-shadow:-10px 0 30px rgba(0,0,0,.45);}' +
-    '.h{display:flex;align-items:center;gap:8px;padding:12px;border-bottom:1px solid #3a3a3c;}' +
-    '.h b{font-size:13px;font-weight:600;flex:1;}' +
-    '.h button{min-height:28px;padding:0 8px;background:#2c2c2e;color:#f5f5f7;border:1px solid #3a3a3c;border-radius:6px;cursor:pointer;}' +
+    '.d{height:100%;display:flex;flex-direction:column;background:#161618;color:#f5f5f7;border-left:1px solid #2e2e31;box-shadow:-14px 0 42px rgba(0,0,0,.5);}' +
+    '.h{display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid #2e2e31;background:linear-gradient(180deg,#1c1c1e,#161618);}' +
+    '.h b{font-size:13px;font-weight:600;flex:1;letter-spacing:.01em;}' +
+    '.h b::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:#30d158;margin-right:9px;box-shadow:0 0 8px rgba(48,209,88,.5);}' +
+    '.h button{min-height:26px;padding:0 11px;background:#242427;color:#d6d6db;border:1px solid #2e2e31;border-radius:999px;font-size:11px;cursor:pointer;}' +
+    '.h button:hover{background:#2c2c2f;color:#f5f5f7;border-color:#424246;}' +
     '.h button:focus-visible,.f:focus-visible{outline:2px solid #0a84ff;outline-offset:2px;}' +
-    '.m{color:#98989d;font-size:10px;padding:6px 12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}' +
-    '.z{flex:1;min-height:0;overflow:auto;padding:4px;}' +
-    '.f{display:flex;gap:8px;align-items:center;width:100%;padding:8px;text-align:left;background:transparent;color:#f5f5f7;border:1px solid transparent;border-radius:6px;cursor:pointer;font-size:12px;}' +
-    '.f:hover{background:#242426;border-color:#3a3a3c;}' +
-    '.f .k{color:#0a84ff;width:14px;font-family:monospace;}' +
-    '.p{height:45%;min-height:120px;border-top:1px solid #3a3a3c;display:flex;flex-direction:column;}' +
-    '.p .t{font-size:10px;text-transform:uppercase;letter-spacing:.1em;color:#98989d;padding:8px 12px;}' +
-    '.p pre{flex:1;overflow:auto;margin:0;padding:0 12px 12px;white-space:pre-wrap;word-break:break-word;font-family:Consolas,monospace;font-size:11px;}' +
-    '.drop{margin:8px 12px 12px;padding:16px;text-align:center;color:#98989d;border:1px dashed #545458;border-radius:8px;}' +
+    '.m{color:#8e8e93;font:10px ui-monospace,Consolas,monospace;padding:7px 14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-bottom:1px solid #2e2e31;}' +
+    '.z{flex:1;min-height:0;overflow:auto;padding:6px;}' +
+    '.f{display:flex;gap:9px;align-items:center;width:100%;padding:9px 10px;text-align:left;background:transparent;color:#f5f5f7;border:1px solid transparent;border-radius:10px;cursor:pointer;font-size:12px;}' +
+    '.f:hover{background:#242427;border-color:#2e2e31;}' +
+    '.f .k{color:#0a84ff;width:14px;font-family:ui-monospace,Consolas,monospace;}' +
+    '.p{height:45%;min-height:120px;border-top:1px solid #2e2e31;display:flex;flex-direction:column;background:#111113;}' +
+    '.p .t{font-size:10px;text-transform:uppercase;letter-spacing:.1em;color:#8e8e93;padding:9px 14px;}' +
+    '.p pre{flex:1;overflow:auto;margin:0;padding:0 14px 12px;white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,Consolas,monospace;font-size:11px;}' +
+    '.drop{margin:10px 14px 14px;padding:16px;text-align:center;color:#8e8e93;border:1px dashed #424246;border-radius:12px;background:#1c1c1e;}' +
     '.drop.over{border-color:#0a84ff;color:#0a84ff;background:rgba(10,132,255,.08);}' +
     '@media(prefers-reduced-motion:reduce){*{transition:none!important;}}' +
     '</style><div class="d"><div class="h"><b>Shared files</b><button class="x" aria-label="Close shared files">Close</button></div>' +
     '<div class="m" id="m">Loading…</div><div class="z" id="z"></div>' +
-    '<div class="p" style="border-top:1px solid #3a3a3c;height:35%;display:flex;flex-direction:column;">' +
-    '<div style="display:flex;align-items:center;gap:8px;padding:6px 12px;"><span id="pt" style="flex:1;color:#98989d;font-size:10px;text-transform:uppercase;letter-spacing:.1em;">Preview</span>' +
-    '<button id="openPanel" style="display:none;min-height:24px;padding:0 8px;background:#2c2c2e;color:#0a84ff;border:1px solid #0a84ff;border-radius:6px;font-size:11px;cursor:pointer;">Open in panel</button></div>' +
-    '<pre id="p" style="flex:1;overflow:auto;margin:0;padding:0 12px 12px;white-space:pre-wrap;word-break:break-word;font-family:Consolas,monospace;font-size:11px;color:#f5f5f7;">Select a text file to preview it here.</pre></div>' +
+    '<div class="p" style="height:35%;display:flex;flex-direction:column;">' +
+    '<div style="display:flex;align-items:center;gap:8px;padding:7px 14px;"><span id="pt" style="flex:1;color:#8e8e93;font-size:10px;text-transform:uppercase;letter-spacing:.1em;">Preview</span>' +
+    '<button id="openPanel" style="display:none;min-height:24px;padding:0 10px;background:rgba(10,132,255,.14);color:#0a84ff;border:1px solid rgba(10,132,255,.45);border-radius:999px;font-size:11px;cursor:pointer;">Open in panel</button></div>' +
+    '<pre id="p" style="flex:1;overflow:auto;margin:0;padding:0 14px 12px;white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,Consolas,monospace;font-size:11px;color:#d6d6db;">Select a text file to preview it here.</pre></div>' +
     '<div class="drop" id="drop">Drop text files here to add them to the shared folder</div></div>';
   (document.body || document.documentElement).appendChild(host);
   function post(t, v) { window.chrome.webview.postMessage(JSON.stringify({ type: t, value: v || '' })); }
