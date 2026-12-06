@@ -98,6 +98,19 @@ pub struct PathParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct ScreenshotParams {
+    /// Absolute path. Defaults save a downscaled JPEG (extension becomes .jpg).
+    pub path: String,
+    /// Layout ID from browser_layout: capture just that element's region
+    /// (canvas, video preview, modal) instead of the full window.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// true keeps the native-resolution PNG (costly to read — rarely needed).
+    #[serde(default)]
+    pub full_quality: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct PointParams {
     /// Screen X coordinate (must be inside the page viewport).
     pub x: i32,
@@ -372,7 +385,8 @@ fn help_json(filter: Option<&str>) -> String {
         ("browser_type", "DOM-fill the focused textbox (handles contenteditable).", "{\"text\":\"hello\"}"),
         ("browser_key", "Press a key or chord.", "{\"key\":\"Enter\"}"),
         ("browser_get_viewport", "Get the page rectangle.", "{}"),
-        ("browser_screenshot", "Save a PNG of the page.", "{\"path\":\"C:\\\\temp\\\\page.png\"}"),
+        ("browser_screenshot", "Save an image of the page or one element (id). Downscaled JPEG by default; full_quality:true for native PNG. Last resort for reading.", "{\"path\":\"C:\\\\temp\\\\page.png\",\"id\":\"e12\"}"),
+        ("browser_page_state", "One-call page state: fresh control IDs, video/canvas/img positions and playback, dialogs, progress text. Prefer over screenshots.", "{}"),
         ("browser_dock", "Dock terminal left or bottom.", "{\"mode\":\"left\"}"),
         ("browser_focus", "Bring the harness window forward.", "{}"),
         ("browser_policy", "Read policy; reload=true re-reads file.", "{\"reload\":false}"),
@@ -451,9 +465,21 @@ impl BrowserService {
     #[tool(description = "Save page PNG. {\"path\":\"C:\\\\temp\\\\p.png\"}")]
     async fn browser_screenshot(
         &self,
-        Parameters(p): Parameters<PathParams>,
+        Parameters(p): Parameters<ScreenshotParams>,
     ) -> Result<String, McpError> {
-        pack(ipc::call(Command::Screenshot { path: p.path }).await)
+        pack(ipc::call(Command::Screenshot {
+            path: p.path,
+            id: p.id,
+            region: None,
+            full_quality: p.full_quality,
+        }).await)
+    }
+
+    #[tool(description = "Structured page state in one call: interactive controls with fresh IDs, video/canvas/img elements with positions and playback state, open dialogs, progress text. Read this instead of taking screenshots. {}")]
+    async fn browser_page_state(
+        &self,
+    ) -> Result<String, McpError> {
+        pack(ipc::call(Command::PageState).await)
     }
 
     #[tool(description = "Move real mouse. {\"x\":800,\"y\":400}")]
@@ -992,7 +1018,7 @@ mod tests {
     fn help_lists_every_tool() {
         let value: serde_json::Value = serde_json::from_str(&help_json(None)).unwrap();
         let tools = value.get("tools").and_then(|v| v.as_array()).unwrap();
-        assert_eq!(tools.len(), 43);
+        assert_eq!(tools.len(), 44);
     }
 
     #[test]

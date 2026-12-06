@@ -245,6 +245,29 @@ def main() -> int:
         labels = [(el.get("id"), el.get("role"), (el.get("label") or "")[:24]) for el in elements]
         failures.append(f"password-refusal setup missing: card={bool(card)} pw={bool(pw)}; labels={labels}")
 
+    # 8. page_state: one call with fresh IDs + media inventory
+    resp22 = call("browser_page_state", {}, 22)
+    print("page_state raw:", json.dumps(resp22)[:400])
+    st = jcall("browser_page_state", {}, 25)
+    media_tags = [m.get("tag") for m in st.get("media", [])]
+    print("page_state media:", media_tags, "controls:", len(st.get("controls") or []))
+    if "canvas" not in media_tags:
+        failures.append(f"page_state missing canvas: {media_tags}")
+    if not st.get("controls"):
+        failures.append("page_state missing controls")
+
+    # 9. element-region screenshot -> downscaled JPEG
+    layout = jcall("browser_layout", {"refresh": True}, 23)
+    els = layout.get("elements", [])
+    if els:
+        resp = call("browser_screenshot",
+                    {"path": str(ROOT / "analysis_region_probe.png"), "id": els[0]["id"]}, 24)
+        raw = text_of(resp)
+        print("region shot:", raw[:160])
+        region_path = ROOT / "analysis_region_probe.jpg"
+        if not region_path.exists():
+            failures.append(f"region screenshot did not produce a JPEG: {raw[:200]}")
+
     p.terminate()
     subprocess.run(["taskkill", "/PID", str(gui.pid), "/T", "/F"], capture_output=True)
 

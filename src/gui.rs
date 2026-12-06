@@ -734,6 +734,38 @@ return __result;
     )
 }
 
+/// Structured page state in one scan: media elements (video/canvas/img with
+/// rects), open dialogs, progress/loading text, and the interactive controls.
+/// Gives the agent fresh element IDs and canvas/video locations so it rarely
+/// needs a screenshot.
+pub fn page_state_js() -> String {
+    let controls_js = page_elements_js();
+    let mut js = String::from("(function(){var __r;try{var scan=JSON.parse(");
+    js.push_str(&controls_js);
+    js.push_str(
+        r#");var out={url:location.href,title:document.title,controls:scan,media:[],dialogs:[],progress:[]};
+        function rect(e){var r=e.getBoundingClientRect();return {x:Math.round(r.left),y:Math.round(r.top),w:Math.round(r.width),h:Math.round(r.height)};}
+        var seen=0;
+        document.querySelectorAll('video,canvas,img').forEach(function(e){
+          if(seen>=12)return;var r=rect(e);if(r.w<8||r.h<8)return;seen++;
+          if(e.tagName==='VIDEO'){out.media.push({tag:'video',currentTime:Math.round((e.currentTime||0)*10)/10,paused:!!e.paused,duration:isFinite(e.duration)?Math.round(e.duration*10)/10:0,rect:r});}
+          else if(e.tagName==='CANVAS'){out.media.push({tag:'canvas',w:e.width,h:e.height,rect:r});}
+          else{out.media.push({tag:'img',alt:(e.getAttribute('alt')||'').slice(0,80),rect:r});}
+        });
+        document.querySelectorAll('[role=dialog],[role=alertdialog],[role=menu]').forEach(function(e){
+          var r=rect(e);if(r.w<4)return;
+          out.dialogs.push({text:(e.innerText||'').slice(0,300),rect:r});
+        });
+        (document.body?document.body.innerText:'').split('\n').forEach(function(line){
+          if(out.progress.length>=6)return;
+          if(/(\d+\s*%|loading|generating|processing|uploading|rendering)/i.test(line)){var t=line.trim();if(t)out.progress.push(t.slice(0,80));}
+        });
+        __r=JSON.stringify(out);}catch(e){__r=JSON.stringify({error:String(e&&e.message||e)});}
+        return __r;})()"#,
+    );
+    js
+}
+
 /// Scroll one layout element into centre view (handles nested scrollables).
 pub fn scroll_to_js(index: usize) -> String {
     format!(
@@ -2235,6 +2267,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
 
                     let query = match &cmd {
                         crate::protocol::Command::PageText => Some(("page_text", page_text_js())),
+                        crate::protocol::Command::PageState => Some(("page_state", page_state_js())),
                         crate::protocol::Command::PageElements => Some(("page_elements", page_elements_js())),
                         crate::protocol::Command::ScrollIntoView { text } => {
                             Some(("scroll_into_view", scroll_into_view_js(text)))
@@ -2244,6 +2277,59 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         _ => None,
                     };
+                    // Element-region screenshots: resolve the layout ID to a
+                    // physical rectangle so the agent captures one element
+                    // (canvas, video preview, modal) instead of the full window.
+                    let shot_rewrite = if let crate::protocol::Command::Screenshot {
+                        id: Some(el_id), region: None, path, full_quality,
+                    } = &cmd
+                    {
+                        if layout_cache.dirty
+                            || layout_cache.tab != active
+                            || layout_cache.url != urls[active]
+                        {
+                            let _ = reply.send(crate::protocol::Response::Error {
+                                message: "layout is stale; call browser_layout {refresh:true}".into(),
+                            });
+                            return;
+                        }
+                        match layout_cache.entries.iter().find(|e| e.id == *el_id) {
+                            Some(el) => {
+                                let v = controller.viewport();
+                                let rx = (el.sx - el.w / 2).max(v.x);
+                                let ry = (el.sy - el.h / 2).max(v.y);
+                                let x2 = (el.sx + el.w / 2).min(v.x + v.width);
+                                let y2 = (el.sy + el.h / 2).min(v.y + v.height);
+                                let rw = (x2 - rx).max(0) as u32;
+                                let rh = (y2 - ry).max(0) as u32;
+                                if rw == 0 || rh == 0 {
+                                    let _ = reply.send(crate::protocol::Response::Error {
+                                        message: "element is outside the visible viewport".into(),
+                                    });
+                                    return;
+                                }
+                                Some((path.clone(), *full_quality, rx, ry, rw, rh))
+                            }
+                            None => {
+                                let _ = reply.send(crate::protocol::Response::Error {
+                                    message: format!("unknown layout id: {el_id}; call browser_layout"),
+                                });
+                                return;
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some((shot_path, fq, rx, ry, rw, rh)) = shot_rewrite {
+                        cmd = crate::protocol::Command::Screenshot {
+                            path: shot_path,
+                            id: None,
+                            region: Some(crate::protocol::ScreenshotRegion {
+                                x: rx, y: ry, width: rw, height: rh,
+                            }),
+                            full_quality: fq,
+                        };
+                    }
                     // verify:true clicks report whether the page actually
                     // changed. They run as an in-page DOM click (same point or
                     // element) followed by a fingerprint compare, so the result
@@ -2626,7 +2712,9 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                                                 }
                                             }
                                             let ok = format!(
-                                                "window.__setSaveStatus && window.__setSaveStatus('Saved {} link{}', true)",
+                                                "window.__setSaveStatus && window.__setSaveStatus('Saved {} link{}', true); \
+                                                 window.__setSaveBanner && window.__setSaveBanner('Saved {} link{} — your New Tab shortcuts and the agent can now use them.', true)",
+                                                stored.len(), if stored.len() == 1 { "" } else { "s" },
                                                 stored.len(), if stored.len() == 1 { "" } else { "s" });
                                             let _ = tabs[target].evaluate_script(&ok);
                                             let _ = toolbar.evaluate_script("window.__setStatus('Saved links updated')");
@@ -2635,7 +2723,8 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                                             let msg = serde_json::to_string(&format!("Save failed: {e}"))
                                                 .unwrap_or_else(|_| "\"Save failed\"".into());
                                             let _ = tabs[target].evaluate_script(
-                                                &format!("window.__setSaveStatus && window.__setSaveStatus({msg}, false)"));
+                                                &format!("window.__setSaveStatus && window.__setSaveStatus({msg}, false); \
+                                                          window.__setSaveBanner && window.__setSaveBanner({msg}, false)"));
                                         }
                                     }
                                 }

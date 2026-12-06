@@ -26,11 +26,28 @@ pub enum MouseButton {
     Middle,
 }
 
+/// Physical-screen rectangle for a region screenshot.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ScreenshotRegion {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Command {
-    /// Capture the current content viewport to a PNG file; returns its path.
-    Screenshot { path: String },
+    /// Capture the content viewport (or one element region) to an image.
+    /// Default is a downscaled JPEG the model can afford to read;
+    /// full_quality keeps the native-resolution PNG.
+    Screenshot {
+        path: String,
+        /// Layout ID to capture (the GUI resolves it to a region).
+        id: Option<String>,
+        region: Option<ScreenshotRegion>,
+        full_quality: Option<bool>,
+    },
     Move { x: i32, y: i32 },
     Click { x: i32, y: i32, button: MouseButton, verify: Option<bool> },
     Scroll { x: i32, y: i32, dx: i32, dy: i32 },
@@ -60,6 +77,8 @@ pub enum Command {
     Dock { mode: String },
     /// Visible page text as plain text (cheaper than a screenshot).
     PageText,
+    /// Structured page state: media elements, dialogs, progress, controls.
+    PageState,
     /// Visible interactive elements with screen-space centres.
     PageElements,
     /// Scroll the document with JS pixels instead of OS wheel ticks.

@@ -242,6 +242,7 @@ impl Controller {
             Command::GetViewport => "get_viewport",
             Command::Dock { .. } => "dock",
             Command::PageText => "page_text",
+            Command::PageState => "page_state",
             Command::PageElements => "page_elements",
             Command::ScrollDom { .. } => "scroll_dom",
             Command::ScrollIntoView { .. } => "scroll_into_view",
@@ -365,22 +366,47 @@ impl Controller {
         }
 
         let response = match cmd {
-            Command::Screenshot { path } => {
+            Command::Screenshot { path, region, full_quality, .. } => {
                 let v = &self.viewport;
-                match Screen::from_point(v.x + 1, v.y + 1)
-                    .and_then(|s| s.capture_area(v.x, v.y, v.width as u32, v.height as u32))
+                let (x, y, w, h) = match region {
+                    Some(r) => (r.x, r.y, r.width, r.height),
+                    None => (v.x, v.y, v.width as u32, v.height as u32),
+                };
+                match Screen::from_point(x + 1, y + 1)
+                    .and_then(|s| s.capture_area(x, y, w, h))
                 {
-                    Ok(img) => match img.save(path) {
-                        Ok(()) => Response::Screenshot {
-                            path: path.clone(),
-                            width: v.width as u32,
-                            height: v.height as u32,
-                            coordinate_space: "page_pixels".into(),
-                            origin_x: v.x,
-                            origin_y: v.y,
-                        },
-                        Err(e) => Response::Error { message: e.to_string() },
-                    },
+                    Ok(img) => {
+                        // Default: downscale so the largest edge is <= 1024 px
+                        // and save as JPEG — an image the model can afford to
+                        // read. full_quality keeps the native-resolution PNG.
+                        let outcome = if full_quality.unwrap_or(false) {
+                            img.save(path).map(|_| (img.width(), img.height(), path.clone()))
+                        } else {
+                            let (ow, oh) = (img.width().max(1), img.height().max(1));
+                            let scale = (1024.0f64 / ow.max(oh) as f64).min(1.0);
+                            let nw = ((ow as f64 * scale).round() as u32).max(1);
+                            let nh = ((oh as f64 * scale).round() as u32).max(1);
+                            let small = image::DynamicImage::ImageRgba8(img)
+                                .resize_exact(nw, nh, image::imageops::FilterType::Triangle);
+                            let jpg = std::path::Path::new(path)
+                                .with_extension("jpg")
+                                .to_string_lossy()
+                                .to_string();
+                            small.save_with_format(&jpg, image::ImageFormat::Jpeg)
+                                .map(|_| (nw, nh, jpg))
+                        };
+                        match outcome {
+                            Ok((w2, h2, final_path)) => Response::Screenshot {
+                                path: final_path,
+                                width: w2,
+                                height: h2,
+                                coordinate_space: "page_pixels".into(),
+                                origin_x: x,
+                                origin_y: y,
+                            },
+                            Err(e) => Response::Error { message: e.to_string() },
+                        }
+                    }
                     Err(e) => Response::Error { message: e.to_string() },
                 }
             }
@@ -518,7 +544,7 @@ impl Controller {
                 }
             }
             Command::Dock { .. } => Response::Ok { message: "dock requested".into() },
-            Command::PageText | Command::PageElements | Command::ScrollDom { .. }
+            Command::PageText | Command::PageState | Command::PageElements | Command::ScrollDom { .. }
             | Command::ScrollIntoView { .. } | Command::Layout { .. }
             | Command::ClickId { .. } | Command::TypeId { .. }
             | Command::CloseTab { .. } | Command::Navigate { .. }

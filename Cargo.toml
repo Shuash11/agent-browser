@@ -1,6 +1,6 @@
 ﻿[package]
 name = "agent-browser"
-version = "0.6.8"
+version = "0.6.10"
 edition = "2021"
 description = "Local browser panel controlled by OpenCode over MCP (personal use)"
 
@@ -11,6 +11,7 @@ tao = "0.37.3"
 wry = "0.57.3"
 enigo = "0.6.1"
 screenshots = "0.8.7"
+image = { version = "0.24", default-features = false, features = ["jpeg", "png"] }
 rmcp = { version = "3.11.0", features = ["server", "macros", "schemars", "transport-io"] }
 schemars = "1"
 tokio = { version = "1.54.1", features = ["full"] }
