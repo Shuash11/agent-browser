@@ -72,6 +72,31 @@ Verified by code review / identical-to-proven-pattern only (disclosed): the term
 
 Known behavior: an agent-created tab needs a moment for first WebView2 paint (~1–3.5s) before screenshots show its content; this predates the feature.
 
+## Status: Agent drag + click verify + scroll_to (2026-12-06) — implemented, verified
+
+All slices done; `cargo test` 45/45, `cargo build --release` exit 0, `tests/drag_probe.py` exit 0 against the live GUI with the fixture:
+- `browser_drag_id` card→drop zone: `{path:"html5", overAccepted:true, dropped:true}`; page text shows CARD DROPPED.
+- `browser_drag space:"page"` on the custom slider: `{path:"pointer", moved:true}`; status shows SLIDER MOVED.
+- `browser_drag space:"screen"` (real OS drag, interpolated moves, auto-focus): succeeded; slider updated.
+- `browser_click_id verify:true` → `{changed:true}` on the first click (status text changes), `{changed:false}` on the repeat — both paths proven.
+- `browser_scroll_to` → ok; drags refused on the Settings tab (app-internal rule); drag whose endpoint is a password field refused (`password_field`) via the in-page probe; both OS-drag endpoints checked through the password chain (`password_check_js_points`).
+
+Verified in code review only (disclosed): the chrome-exclusion two-point check for OS drags and the `[role=slider]`/`[draggable]` selector alignment across layout/click/drag/scroll sets (kept in one shared const plus two legacy string copies that were updated together).
+
+Debugging notes baked into the code: wry's `evaluate_script_with_callback` returns an empty string when the page script throws (wry 0.57.3 webview2/mod.rs:1491) — both new page scripts wrap their bodies in try/catch and report `{reason:"js_error"}`; `ExecuteScriptWithResult` does NOT await promises, so click-verify compares fingerprints synchronously (detects the click's synchronous page reactions; async effects need browser_layout or a screenshot).
+
+## Feature: Agent drag + click verify + scroll_to (2026-12-06)
+
+User-approved scope: both drag tiers, click verify option, implement now.
+
+1. `browser_drag_id {from,to,steps?}` — synthetic in-page drag between two layout elements (HTML5 DnD dispatch with real DataTransfer when `draggable`, else pointer down/move/up sequence); returns {path, dropped/overAccepted, moved}.
+2. `browser_drag {from,to,space,steps}` — space:"page" (default per docs) synthetic pointer drag at page coords (sliders, canvas-2D); space:"screen" real OS drag via enigo (focus → press → interpolated moves → release) for isTrusted-strict sites and WebGL.
+3. `verify:true` on browser_click / browser_click_id — DOM click at the same point + fingerprint compare (URL, control count, text length, scroll) after ~300 ms; returns changed:true/false. Uses WebView2 promise-resolving ExecuteScript (single evaluation, true pre-click baseline).
+4. `browser_scroll_to {id}` — scroll a layout element into center view by ID.
+5. Safety: drag endpoints pass the password-field check (both endpoints); drags blocked on app-internal pages like clicks; Drag endpoints included in chrome-exclusion checks.
+6. Fixture gains a slider + draggable card + drop zone (below existing elements so mcp_smoke's hardcoded Button A position is preserved); `tests/drag_probe.py` drives drag_id, page-space drag, OS drag, scroll_to, and click verify against the live GUI.
+7. Docs: AGENTS.md recipes (drag tiers, scroll preference order), DESIGN.md, this file. Version 0.6.8.
+
 ## Feature: Settings → Saved links (2026-12-06)
 
 Goal: persistent, user-saved account links (label + URL, never credentials) that any new agent session can query in one call, replacing tab-hunting. User-approved design: named **"Saved links"** inside a new **Settings** hub (not "Memory"); agent access is **read-only**; New Tab chips merge with saved links; entries store name + link only. Agent retrieves a matching link only when asked.

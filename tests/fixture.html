@@ -15,10 +15,54 @@
 <body>
   <h1>Agent Browser Fixture</h1>
   <p>Click a button and the status below should change. The agent must only interact with this page area.</p>
-  <button id="a" onclick="document.getElementById('status').textContent='BUTTON A CLICKED'">Button A</button>
+  <button id="a" aria-label="Button A" onclick="document.getElementById('status').textContent='BUTTON A CLICKED'">Button A</button>
   <button id="b" onclick="document.getElementById('status').textContent='BUTTON B CLICKED'">Button B</button>
   <input id="text" placeholder="type here" />
   <input id="pw" type="password" placeholder="password (agent must never type here)" />
   <div id="status">STATUS: nothing yet</div>
+
+  <div style="margin-top:28px">
+    <div id="track" style="position:relative;width:320px;height:28px;background:#1f2937;border-radius:14px;">
+      <div id="thumb" role="slider" aria-label="Custom slider thumb" style="position:absolute;left:0;top:0;width:28px;height:28px;background:#4dd8ff;border-radius:50%;"></div>
+    </div>
+    <div>Custom slider position: <span id="pos">0</span></div>
+
+    <div id="card" draggable="true" aria-label="Drag card" style="width:140px;padding:10px;background:#374151;border:2px solid #4dd8ff;border-radius:8px;display:inline-block;margin-right:16px;margin-top:12px;">DRAG CARD</div>
+    <div id="drop" role="button" aria-label="Drop target zone" style="display:inline-block;width:180px;min-height:56px;padding:10px;background:#111827;border:2px dashed #6b7280;border-radius:8px;vertical-align:top;">DROP ZONE</div>
+  </div>
+
+  <script>
+    // Custom drag UI: pointer down on the thumb, move, up.
+    var track = document.getElementById('track');
+    var thumb = document.getElementById('thumb');
+    var pos = document.getElementById('pos');
+    var statusEl = document.getElementById('status');
+    var dragging = false;
+    thumb.addEventListener('pointerdown', function (e) { dragging = true; e.preventDefault(); });
+    window.addEventListener('pointermove', function (e) {
+      if (!dragging) return;
+      var r = track.getBoundingClientRect();
+      var x = Math.max(0, Math.min(e.clientX - r.left - 14, r.width - 28));
+      thumb.style.left = x + 'px';
+      pos.textContent = Math.round(x / (r.width - 28) * 100);
+    });
+    window.addEventListener('pointerup', function () {
+      if (dragging) { dragging = false; statusEl.textContent = 'SLIDER MOVED'; }
+    });
+
+    // HTML5 drag-and-drop: card into the drop zone.
+    var card = document.getElementById('card');
+    var drop = document.getElementById('drop');
+    card.addEventListener('dragstart', function (e) {
+      e.dataTransfer.setData('text/plain', 'card');
+    });
+    drop.addEventListener('dragover', function (e) { e.preventDefault(); });
+    drop.addEventListener('drop', function (e) {
+      e.preventDefault();
+      statusEl.textContent = 'CARD DROPPED';
+      drop.textContent = 'CARD RECEIVED';
+      drop.style.borderColor = '#4dd8ff';
+    });
+  </script>
 </body>
 </html>

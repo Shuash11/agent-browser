@@ -15,6 +15,13 @@ use wry::DragDropEvent;
 use wry::WebContext;
 use wry::WebViewBuilder;
 
+/// Target for a verify click: an exact layout element or a viewport-relative
+/// physical point (screen minus viewport origin, like the password check).
+enum VerifyTarget {
+    Index(usize),
+    Point(i32, i32),
+}
+
 fn urlencoding(s: &str) -> String {
     let mut out = String::new();
     for byte in s.bytes() {
@@ -571,7 +578,7 @@ pub fn dom_click_js(index: usize) -> String {
     format!(
         "(function(){{var out=[];var els=document.querySelectorAll(\
          'a,button,input,textarea,select,[role=button],[role=link],[role=textbox],[onclick],\
-         [contenteditable=\"true\"],div[role=\"textbox\"]');\
+         [contenteditable=\"true\"],div[role=\"textbox\"],[draggable=\"true\"],[role=\"slider\"]');\
          for(var i=0;i<els.length;i++){{var e=els[i];var r=e.getBoundingClientRect();\
          if(r.width<2||r.height<2||r.bottom<0||r.top>window.innerHeight)continue;\
          var s=getComputedStyle(e);if(s.visibility==='hidden'||s.display==='none'||s.opacity==='0')continue;\
@@ -583,6 +590,162 @@ pub fn dom_click_js(index: usize) -> String {
          catch(e){{t.focus();}}}}}}catch(e){{}}\
          t.click();var focused=document.activeElement===t||t.contains(document.activeElement);\
          return JSON.stringify({{ok:true,focused:focused,editable:!!t.isContentEditable}});}})()"
+    )
+}
+
+/// The layout cache's filtered element set, as an IIFE expression. Drags,
+/// verify clicks, and scroll-to resolve layout IDs through THIS set so their
+/// indices match browser_layout exactly (same visibility/size filter).
+const FILTERED_SET_JS: &str = "(function(){var out=[];\
+var els=document.querySelectorAll('a,button,input,textarea,select,[role=button],[role=link],[role=textbox],[onclick],[contenteditable=\"true\"],div[role=\"textbox\"],[draggable=\"true\"],[role=slider]');\
+for(var i=0;i<els.length;i++){var e=els[i];var r=e.getBoundingClientRect();\
+if(r.width<2||r.height<2||r.bottom<0||r.top>window.innerHeight)continue;\
+var s=getComputedStyle(e);if(s.visibility==='hidden'||s.display==='none'||s.opacity==='0')continue;\
+out.push(e);}return out;})()";
+
+/// In-page fingerprint used by verify clicks: URL, interactive-element count,
+/// body text length, and scroll offsets. Any change flips `changed` to true.
+const FINGERPRINT_JS: &str = "function(){try{return JSON.stringify([location.href,\
+document.querySelectorAll('a,button,input,textarea,select,[role=button],[role=link],[role=textbox]').length,\
+(document.body&&document.body.innerText?document.body.innerText.length:0),\
+Math.round(window.scrollX),Math.round(window.scrollY)]);}catch(e){return 'fp_err';}}";
+
+/// Click one element (by layout index) or the element at a viewport-relative
+/// physical point, then compare a page fingerprint immediately after the
+/// click. Detects the click's synchronous page reactions (button handlers,
+/// toggles, status text); for delayed async effects use browser_layout or a
+/// screenshot. Refuses password fields, iframes, and closed shadow hosts.
+pub fn dom_click_verify_js(index: Option<usize>, rel_x: i32, rel_y: i32) -> String {
+    let target = match index {
+        Some(i) => format!("var t={set}[{i}];", set = FILTERED_SET_JS, i = i),
+        None => format!(
+            "var d0=window.devicePixelRatio||1;\
+             var t=document.elementFromPoint({x}/d0,{y}/d0);",
+            x = rel_x,
+            y = rel_y
+        ),
+    };
+    format!(
+        r#"(function(){{
+var __result;
+try{{
+{target}
+var d=window.devicePixelRatio||1,D=window.__abDom;
+function probe(e){{if(!e)return true;var t=D?D.tag(e):e.tagName;var sh=D?D.shadow(e):e.shadowRoot;if(t==='IFRAME'||sh)return true;if(D?D.closed(e):!!(window.__abClosedHosts&&window.__abClosedHosts.has(e)))return true;return false;}}
+function isPw(e){{if(!e)return false;try{{return !!(D?D.closest.call(e,'input[type=password]'):(e.closest&&e.closest('input[type=password]')));}}catch(x){{return false;}}}}
+if(!t)return JSON.stringify({{ok:false,reason:'element_not_found'}});
+if(probe(t)||isPw(t))return JSON.stringify({{ok:false,reason:'password_field'}});
+var fp={fp};
+var before=fp();
+try{{if(t.isContentEditable){{t.focus();}}else if(typeof t.focus==='function'){{t.focus({{preventScroll:true}});}}}}catch(e){{}}
+t.click();
+var after=fp();
+__result=JSON.stringify({{ok:true,changed:after!==before}});
+}}catch(e){{__result=JSON.stringify({{ok:false,reason:'js_error',message:String(e&&e.message||e)}});}}
+return __result;
+}})()"#,
+        fp = FINGERPRINT_JS,
+    )
+}
+
+/// Synthetic in-page drag. Element mode drags between the centres of two
+/// layout elements; coordinate mode drags between two CSS page points. Uses
+/// the HTML5 DnD event sequence (with a real DataTransfer) when the source is
+/// draggable, otherwise an interpolated pointer/mouse down-move-up sequence.
+/// Refuses password fields at either endpoint, iframes, closed shadow hosts.
+pub fn dom_drag_js(
+    from_idx: Option<usize>,
+    to_idx: Option<usize>,
+    steps: u32,
+    coords: Option<(f64, f64, f64, f64)>,
+) -> String {
+    let resolve = match (from_idx, to_idx, coords) {
+        (Some(f), Some(t), _) => format!(
+            "var els={set};var a=els[{f}];var b=els[{t}];\
+             if(!a||!b)return JSON.stringify({{ok:false,reason:'element_not_found'}});",
+            set = FILTERED_SET_JS,
+            f = f,
+            t = t
+        ),
+        (None, None, Some((fx, fy, tx, ty))) => format!(
+            "var a=document.elementFromPoint({fx},{fy})||document.body;\
+             var b=document.elementFromPoint({tx},{ty})||document.body;\
+             if(!a||!b)return JSON.stringify({{ok:false,reason:'no_element_at_point'}});",
+            fx = fx,
+            fy = fy,
+            tx = tx,
+            ty = ty
+        ),
+        _ => "return JSON.stringify({ok:false,reason:'invalid_arguments'});".to_string(),
+    };
+    let target_point = if coords.is_some() {
+        "var bx=TX;var by=TY;".to_string()
+    } else {
+        "var rb=b.getBoundingClientRect();var bx=rb.left+rb.width/2;var by=rb.top+rb.height/2;".to_string()
+    };
+    let tx_literal = coords.map(|c| c.2.to_string()).unwrap_or_default();
+    let ty_literal = coords.map(|c| c.3.to_string()).unwrap_or_default();
+    let target_point = target_point.replace("TX", &tx_literal).replace("TY", &ty_literal);
+    format!(
+        r#"(function(){{
+var __result;
+try{{
+{resolve}
+var D=window.__abDom;
+function probe(e){{if(!e)return true;var t=D?D.tag(e):e.tagName;var sh=D?D.shadow(e):e.shadowRoot;if(t==='IFRAME'||sh)return true;if(D?D.closed(e):!!(window.__abClosedHosts&&window.__abClosedHosts.has(e)))return true;return false;}}
+function isPw(e){{if(!e)return false;try{{return !!(D?D.closest.call(e,'input[type=password]'):(e.closest&&e.closest('input[type=password]')));}}catch(x){{return false;}}}}
+if(probe(a)||probe(b))return JSON.stringify({{ok:false,reason:'blocked_target'}});
+if(isPw(a)||isPw(b))return JSON.stringify({{ok:false,reason:'password_field'}});
+var ra=a.getBoundingClientRect();
+var ax=ra.left+ra.width/2,ay=ra.top+ra.height/2;
+{target_point}
+var dt=null;try{{dt=new DataTransfer();}}catch(e){{}}
+var draggable=(a.draggable===true||a.hasAttribute('draggable'))&&!!dt;
+function fire(target,type,x,y,dragEvt){{
+var C=dragEvt?(window.DragEvent||MouseEvent):(window.PointerEvent||MouseEvent);
+var o={{bubbles:true,cancelable:true,view:window,clientX:x,clientY:y,button:0}};
+if(dragEvt&&dt)o.dataTransfer=dt;
+var e=new C(type,o);target.dispatchEvent(e);return e.defaultPrevented;
+}}
+var out={{ok:true,path:draggable?'html5':'pointer'}};
+if(draggable){{
+fire(a,'mousedown',ax,ay);
+fire(a,'dragstart',ax,ay,true);
+fire(b,'dragenter',bx,by,true);
+out.overAccepted=fire(b,'dragover',bx,by,true);
+out.dropped=fire(b,'drop',bx,by,true);
+fire(a,'dragend',bx,by,true);
+}}else{{
+fire(a,'pointerdown',ax,ay);fire(a,'mousedown',ax,ay);
+var n={steps};
+for(var i=1;i<n;i++){{var x=ax+(bx-ax)*i/n,y=ay+(by-ay)*i/n;var e2=document.elementFromPoint(x,y)||a;fire(e2,'pointermove',x,y);fire(e2,'mousemove',x,y);}}
+var t2=document.elementFromPoint(bx,by)||b;
+fire(t2,'pointerup',bx,by);fire(t2,'mouseup',bx,by);
+}}
+var ra2=a.getBoundingClientRect();
+out.moved=(Math.abs(ra2.left-ra.left)>1||Math.abs(ra2.top-ra.top)>1);
+__result=JSON.stringify(out);
+}}catch(e){{__result=JSON.stringify({{ok:false,reason:'js_error',message:String(e&&e.message||e)}});}}
+return __result;
+}})()"#,
+        resolve = resolve,
+        target_point = target_point,
+        steps = steps.clamp(2, 60),
+    )
+}
+
+/// Scroll one layout element into centre view (handles nested scrollables).
+pub fn scroll_to_js(index: usize) -> String {
+    format!(
+        r#"(function(){{
+var t={set}[{i}];
+if(!t)return JSON.stringify({{ok:false,reason:'element_not_found'}});
+t.scrollIntoView({{block:'center',inline:'nearest'}});
+var r=t.getBoundingClientRect();
+return JSON.stringify({{ok:true,visible:r.top>=0&&r.bottom<=window.innerHeight}});
+}})()"#,
+        set = FILTERED_SET_JS,
+        i = index,
     )
 }
 
@@ -714,7 +877,7 @@ fn page_text_js() -> String {
 
 fn page_elements_js() -> String {
     r#"(function(){var out=[];var els=document.querySelectorAll(
-     'a,button,input,textarea,select,[role=button],[role=link],[role=textbox],[onclick],[contenteditable="true"],div[role=textbox]');
+     'a,button,input,textarea,select,[role=button],[role=link],[role=textbox],[onclick],[contenteditable="true"],div[role=textbox],[draggable="true"],[role=slider]');
      for(var i=0;i<els.length;i++){var e=els[i],r=e.getBoundingClientRect();
      if(r.width<2||r.height<2||r.bottom<0||r.top>window.innerHeight)continue;
      var s=getComputedStyle(e);if(s.visibility==='hidden'||s.display==='none'||s.opacity==='0')continue;
@@ -1523,7 +1686,9 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         | crate::protocol::Command::TypeId { .. }
                         | crate::protocol::Command::DomClick { .. }
                         | crate::protocol::Command::DomFill { .. }
-                        | crate::protocol::Command::HoverId { .. })
+                        | crate::protocol::Command::HoverId { .. }
+                        | crate::protocol::Command::Drag { .. }
+                        | crate::protocol::Command::DragId { .. })
                     {
                         controller.log_command(&cmd, false);
                         let _ = reply.send(crate::protocol::Response::Error {
@@ -1929,20 +2094,38 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     // Even with unrestricted coordinates, harness chrome stays
                     // user-only: terminal, window header, tab strip, model panel.
-                    if let Some((x, y)) = crate::protocol::action_point(&cmd) {
+                    // Drags check both endpoints so neither may start or end in
+                    // chrome. Page-space drags are exempt: their coordinates are
+                    // page pixels (not screen pixels) and the synthetic drag is
+                    // confined to the page DOM — the screen chrome check would
+                    // misread them, and the in-page password probe still guards
+                    // the endpoints.
+                    let page_drag = matches!(&cmd,
+                        crate::protocol::Command::Drag { space: Some(s), .. } if s == "page");
+                    let mut chrome_points = Vec::new();
+                    if !page_drag {
+                        if let Some((x, y)) = crate::protocol::action_point(&cmd) {
+                            chrome_points.push((x, y));
+                        }
+                        if let Some((x, y)) = crate::protocol::action_point_secondary(&cmd) {
+                            chrome_points.push((x, y));
+                        }
+                    }
+                    if !chrome_points.is_empty() {
                         let v = controller.viewport();
-                        if crate::policy::policy().allow_outside_viewport
-                            && !v.contains(x, y)
-                            && harness_chrome_rects(
+                        if crate::policy::policy().allow_outside_viewport {
+                            let rects = harness_chrome_rects(
                                 &dock, term_size, win_w, win_h, model_size, origin, scale,
-                            )
-                            .iter().any(|r| r.contains(x, y))
-                        {
-                            controller.log_command(&cmd, false);
-                            let _ = reply.send(crate::protocol::Response::Error {
-                                message: "that coordinate is in harness chrome; use page or toolbar tools".into(),
-                            });
-                            return;
+                            );
+                            if chrome_points.iter().any(|(x, y)| {
+                                !v.contains(*x, *y) && rects.iter().any(|r| r.contains(*x, *y))
+                            }) {
+                                controller.log_command(&cmd, false);
+                                let _ = reply.send(crate::protocol::Response::Error {
+                                    message: "that coordinate is in harness chrome; use page or toolbar tools".into(),
+                                });
+                                return;
+                            }
                         }
                     }
                     // Virtual cursor follows every agent pointer action.
@@ -2004,12 +2187,15 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                     let mut resolved_id: Option<String> = None;
                     let mut resolved_point: Option<(i32, i32)> = None;
                     let mut is_dom_click = false;
-                    if let crate::protocol::Command::ClickId { id } = &cmd {
+                    let mut click_verify: Option<bool> = None;
+                    if let crate::protocol::Command::ClickId { id, verify } = &cmd {
                         resolved_id = Some(id.clone());
+                        click_verify = *verify;
                     }
-                    if let crate::protocol::Command::DomClick { id } = &cmd {
+                    if let crate::protocol::Command::DomClick { id, verify } = &cmd {
                         resolved_id = Some(id.clone());
                         is_dom_click = true;
+                        click_verify = *verify;
                     }
                     if let crate::protocol::Command::TypeId { id, text } = &cmd {
                         resolved_id = Some(id.clone());
@@ -2034,6 +2220,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                                         x: el.sx,
                                         y: el.sy,
                                         button: crate::protocol::MouseButton::Left,
+                                        verify: click_verify,
                                     };
                                 }
                             }
@@ -2057,6 +2244,158 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         _ => None,
                     };
+                    // verify:true clicks report whether the page actually
+                    // changed. They run as an in-page DOM click (same point or
+                    // element) followed by a fingerprint compare, so the result
+                    // carries a true pre-click baseline in one evaluation.
+                    let verify_click = match &cmd {
+                        crate::protocol::Command::Click { verify: Some(true), x, y, .. } => {
+                            let v = controller.viewport();
+                            Some(VerifyTarget::Point(*x - v.x, *y - v.y))
+                        }
+                        crate::protocol::Command::DomClick { id, verify: Some(true) } => {
+                            layout_cache
+                                .entries
+                                .iter()
+                                .position(|e| e.id == *id)
+                                .map(VerifyTarget::Index)
+                        }
+                        _ => None,
+                    };
+                    if let Some(target) = verify_click {
+                        let js = match target {
+                            VerifyTarget::Index(i) => dom_click_verify_js(Some(i), 0, 0),
+                            VerifyTarget::Point(rx, ry) => dom_click_verify_js(None, rx, ry),
+                        };
+                        controller.log_command(&cmd, true);
+                        let slot = Arc::new(Mutex::new(Some(reply)));
+                        let slot_cb = slot.clone();
+                        if let Err(e) = tabs[active].evaluate_script_with_callback(&js, move |value| {
+                            if let Some(reply) = slot_cb.lock().unwrap().take() {
+                                let _ = reply.send(crate::protocol::Response::Text {
+                                    text: value.to_string(),
+                                });
+                            }
+                        }) {
+                            if let Some(reply) = slot.lock().unwrap().take() {
+                                let _ = reply.send(crate::protocol::Response::Error {
+                                    message: format!("verify click failed: {e}"),
+                                });
+                            }
+                        }
+                        return;
+                    }
+                    // Synthetic in-page drags: element-to-element or page-space
+                    // coordinates. No OS cursor; the page's own handlers react.
+                    // Password fields at either endpoint are refused in-page.
+                    if let crate::protocol::Command::DragId { from, to, steps } = &cmd {
+                        if layout_cache.dirty
+                            || layout_cache.tab != active
+                            || layout_cache.url != urls[active]
+                        {
+                            let _ = reply.send(crate::protocol::Response::Error {
+                                message: "layout is stale; call browser_layout {refresh:true}".into(),
+                            });
+                            return;
+                        }
+                        let resolve = |id: &String| -> Option<usize> {
+                            layout_cache.entries.iter().position(|e| e.id == *id)
+                        };
+                        match (resolve(from), resolve(to)) {
+                            (Some(fi), Some(ti)) => {
+                                controller.log_command(&cmd, true);
+                                let js = dom_drag_js(Some(fi), Some(ti), steps.unwrap_or(10), None);
+                                let slot = Arc::new(Mutex::new(Some(reply)));
+                                let slot_cb = slot.clone();
+                                if let Err(e) = tabs[active].evaluate_script_with_callback(&js, move |value| {
+                                    if let Some(reply) = slot_cb.lock().unwrap().take() {
+                                        let _ = reply.send(crate::protocol::Response::Text {
+                                            text: value.to_string(),
+                                        });
+                                    }
+                                }) {
+                                    if let Some(reply) = slot.lock().unwrap().take() {
+                                        let _ = reply.send(crate::protocol::Response::Error {
+                                            message: format!("drag failed: {e}"),
+                                        });
+                                    }
+                                }
+                            }
+                            _ => {
+                                controller.log_command(&cmd, false);
+                                let _ = reply.send(crate::protocol::Response::Error {
+                                    message: "unknown layout id; call browser_layout".into(),
+                                });
+                            }
+                        }
+                        return;
+                    }
+                    if let crate::protocol::Command::Drag {
+                        space: Some(space), from_x, from_y, to_x, to_y, steps, ..
+                    } = &cmd
+                    {
+                        if space != "page" {
+                            // fall through to the OS path below
+                        } else {
+                            controller.log_command(&cmd, true);
+                            let js = dom_drag_js(
+                                None,
+                                None,
+                                steps.unwrap_or(10),
+                                Some((*from_x as f64, *from_y as f64, *to_x as f64, *to_y as f64)),
+                            );
+                            let slot = Arc::new(Mutex::new(Some(reply)));
+                            let slot_cb = slot.clone();
+                            if let Err(e) = tabs[active].evaluate_script_with_callback(&js, move |value| {
+                                if let Some(reply) = slot_cb.lock().unwrap().take() {
+                                    let _ = reply.send(crate::protocol::Response::Text {
+                                        text: value.to_string(),
+                                    });
+                                }
+                            }) {
+                                if let Some(reply) = slot.lock().unwrap().take() {
+                                    let _ = reply.send(crate::protocol::Response::Error {
+                                        message: format!("drag failed: {e}"),
+                                    });
+                                }
+                            }
+                            return;
+                        }
+                    }
+                    // Scroll a cached layout element into centre view.
+                    if let crate::protocol::Command::ScrollTo { id } = &cmd {
+                        if layout_cache.dirty
+                            || layout_cache.tab != active
+                            || layout_cache.url != urls[active]
+                        {
+                            let _ = reply.send(crate::protocol::Response::Error {
+                                message: "layout is stale; call browser_layout {refresh:true}".into(),
+                            });
+                            return;
+                        }
+                        match layout_cache.entries.iter().position(|e| e.id == *id) {
+                            Some(i) => {
+                                controller.log_command(&cmd, true);
+                                let js = scroll_to_js(i);
+                                if tabs[active].evaluate_script(&js).is_ok() {
+                                    let _ = reply.send(crate::protocol::Response::Ok {
+                                        message: format!("scrolled to {id}"),
+                                    });
+                                } else {
+                                    let _ = reply.send(crate::protocol::Response::Error {
+                                        message: format!("could not scroll to {id}"),
+                                    });
+                                }
+                            }
+                            None => {
+                                controller.log_command(&cmd, false);
+                                let _ = reply.send(crate::protocol::Response::Error {
+                                    message: format!("unknown layout id: {id}; call browser_layout"),
+                                });
+                            }
+                        }
+                        return;
+                    }
                     if let Some((kind, js)) = query {
                         if kind == "scroll_into_view" { layout_cache.dirty = true; }
                         let target_tab = active;
@@ -2092,7 +2431,8 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                     let needs_check = (matches!(cmd,
                         crate::protocol::Command::Click { .. }
                             | crate::protocol::Command::Type { .. }
-                            | crate::protocol::Command::DomClick { .. })
+                            | crate::protocol::Command::DomClick { .. }
+                            | crate::protocol::Command::Drag { .. })
                         || key_writes)
                         && !outside_click;
                     if needs_check {
@@ -2109,7 +2449,22 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                             }),
                             _ => None,
                         };
-                        let js = crate::control::Controller::password_check_js(relative);
+                        let js = match &cmd {
+                            // Drags touch both endpoints: check them together
+                            // so neither a password value dragged out nor a
+                            // drop into a password field can slip through.
+                            crate::protocol::Command::Drag { from_x, from_y, to_x, to_y, .. } => {
+                                let v = controller.viewport();
+                                let rel = |x: &i32, y: &i32| {
+                                    (((*x as i64 - v.x as i64).clamp(i32::MIN as i64, i32::MAX as i64)) as i32,
+                                     ((*y as i64 - v.y as i64).clamp(i32::MIN as i64, i32::MAX as i64)) as i32)
+                                };
+                                crate::control::Controller::password_check_js_points(&[
+                                    rel(from_x, from_y), rel(to_x, to_y),
+                                ])
+                            }
+                            _ => crate::control::Controller::password_check_js(relative),
+                        };
                         let target_tab = active;
                         let slot = Arc::new(Mutex::new(Some((cmd, reply))));
                         let slot_cb = slot.clone();

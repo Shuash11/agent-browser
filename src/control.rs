@@ -194,6 +194,34 @@ impl Controller {
         }
     }
 
+    /// Password check for actions with several coordinate points (e.g. a drag
+    /// has a FROM and a TO point). Fails closed if ANY point is a password
+    /// field, iframe, or closed shadow host.
+    pub fn password_check_js_points(points: &[(i32, i32)]) -> String {
+        if points.is_empty() {
+            return "false".to_string();
+        }
+        let probe = "(function(e,D){if(!e)return true;\
+            var t=D?D.tag(e):e.tagName;\
+            var sh=D?D.shadow(e):e.shadowRoot;\
+            if(t==='IFRAME'||sh)return true;\
+            if(D?D.closed(e):!!(window.__abClosedHosts&&window.__abClosedHosts.has(e)))return true;\
+            return false;})";
+        let checks: Vec<String> = points
+            .iter()
+            .map(|(x, y)| {
+                format!(
+                    "(function(){{var d=window.devicePixelRatio||1;var D=window.__abDom;\
+                     var e=D?D.efp({x}/d,{y}/d):document.elementFromPoint({x}/d,{y}/d);\
+                     if({probe}(e,D))return true;\
+                     return !!(D?D.closest.call(e,'input[type=password]')\
+                                :(e.closest&&e.closest('input[type=password]')));}})()"
+                )
+            })
+            .collect();
+        format!("(function(){{return [{}].some(function(f){{return f();}});}})()", checks.join(","))
+    }
+
     pub fn log_command(&self, cmd: &Command, ok: bool) {
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -203,6 +231,9 @@ impl Controller {
             Command::Screenshot { .. } => "screenshot",
             Command::Move { .. } => "move",
             Command::Click { .. } => "click",
+            Command::Drag { .. } => "drag",
+            Command::DragId { .. } => "drag_id",
+            Command::ScrollTo { .. } => "scroll_to",
             Command::Scroll { .. } => "scroll",
             Command::Type { .. } => "type",
             Command::Key { .. } => "key",
@@ -360,7 +391,7 @@ impl Controller {
                     Response::Error { message: "mouse move failed".into() }
                 }
             }
-            Command::DomClick { id } => {
+            Command::DomClick { id, .. } => {
                 if is_password && !crate::policy::policy().allow_password_entry {
                     Response::Error { message: "refused: password field".into() }
                 } else {
@@ -375,7 +406,7 @@ impl Controller {
                     }
                 }
             }
-            Command::Click { x, y, button } => {
+            Command::Click { x, y, button, .. } => {
                 if is_password && !crate::policy::policy().allow_password_entry {
                     Response::Error { message: "refused: password field".into() }
                 } else {
@@ -390,6 +421,42 @@ impl Controller {
                         Response::Ok { message: "clicked".into() }
                     } else {
                         Response::Error { message: "click failed".into() }
+                    }
+                }
+            }
+            Command::Drag { from_x, from_y, to_x, to_y, button, steps, .. } => {
+                if is_password && !crate::policy::policy().allow_password_entry {
+                    Response::Error { message: "refused: password field".into() }
+                } else {
+                    let b = match button {
+                        MouseButton::Left => Button::Left,
+                        MouseButton::Right => Button::Right,
+                        MouseButton::Middle => Button::Middle,
+                    };
+                    let steps = steps.unwrap_or(12).clamp(2, 60) as i32;
+                    let _ = self.enigo.move_mouse(*from_x, *from_y, Coordinate::Abs);
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                    if self.enigo.button(b, Direction::Press).is_err() {
+                        return Response::Error { message: "drag press failed".into() };
+                    }
+                    let mut ok = true;
+                    for i in 1..=steps {
+                        let t = i as f64 / steps as f64;
+                        let x = from_x + (((*to_x - *from_x) as f64) * t).round() as i32;
+                        let y = from_y + (((*to_y - *from_y) as f64) * t).round() as i32;
+                        if self.enigo.move_mouse(x, y, Coordinate::Abs).is_err() {
+                            ok = false;
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(14));
+                    }
+                    if self.enigo.button(b, Direction::Release).is_err() {
+                        ok = false;
+                    }
+                    if ok {
+                        Response::Ok { message: format!("dragged to ({to_x},{to_y})") }
+                    } else {
+                        Response::Error { message: "drag failed".into() }
                     }
                 }
             }
@@ -461,6 +528,7 @@ impl Controller {
             | Command::ModelStop | Command::HoverId { .. } | Command::ResolveId { .. }
             | Command::VerifyText { .. } | Command::FilesDrawer { .. }
             | Command::SavedLinks { .. }
+            | Command::DragId { .. } | Command::ScrollTo { .. }
             | Command::DomFill { .. } => Response::Error {
                 message: "command must be handled by the GUI event loop".into(),
             },

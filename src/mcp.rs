@@ -114,6 +114,10 @@ pub struct ClickParams {
     /// "screen" (default) or "page". Page coords come from browser_layout's
     /// page_x/page_y or browser_screenshot; screen coords come from sx/sy.
     pub space: Option<String>,
+    /// Set true to get {changed:true|false} back: the click runs as a DOM
+    /// click at the same point and the page fingerprint is compared after.
+    #[serde(default)]
+    pub verify: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -175,6 +179,54 @@ pub struct LayoutParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct IdParams {
     /// Element ID from browser_layout, e.g. e7.
+    pub id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ClickIdParams {
+    /// Element ID from browser_layout, e.g. e7.
+    pub id: String,
+    /// Set true to get {changed:true|false} back: the page fingerprint is
+    /// compared before and ~300 ms after the click.
+    #[serde(default)]
+    pub verify: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct DragIdParams {
+    /// Layout ID of the element to drag (e.g. "e12").
+    pub from: String,
+    /// Layout ID of the element to drop onto.
+    pub to: String,
+    /// Interpolated move steps for pointer-style drags. Default 10, max 60.
+    #[serde(default)]
+    pub steps: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct DragParams {
+    /// Start point.
+    pub from_x: i32,
+    pub from_y: i32,
+    /// End point (drop/release).
+    pub to_x: i32,
+    pub to_y: i32,
+    /// left, right, or middle. Default left.
+    #[serde(default)]
+    pub button: Option<String>,
+    /// Interpolated move steps. Default 12 (OS drag) / 10 (page drag), max 60.
+    #[serde(default)]
+    pub steps: Option<u32>,
+    /// "screen" (default: real mouse drag) or "page" (synthetic in-page drag
+    /// using page_x/page_y coordinates; works for sliders and canvas apps
+    /// without moving the real cursor).
+    #[serde(default)]
+    pub space: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ScrollToParams {
+    /// Element ID from browser_layout to scroll into centre view.
     pub id: String,
 }
 
@@ -330,6 +382,9 @@ fn help_json(filter: Option<&str>) -> String {
         ("browser_model_stop", "Stop the local model server.", "{}"),
         ("browser_help", "Show this reference; filter by tool name.", "{\"tool\":\"browser_click_id\"}"),
         ("browser_scroll", "Scroll at a point (dy>0 down).", "{\"x\":800,\"y\":400,\"dx\":0,\"dy\":300}"),
+        ("browser_scroll_to", "Scroll a layout element into centre view by ID.", "{\"id\":\"e7\"}"),
+        ("browser_drag_id", "Synthetic in-page drag from one layout element to another (HTML5 DnD or pointer events).", "{\"from\":\"e12\",\"to\":\"e4\"}"),
+        ("browser_drag", "Drag between two points; space:page = synthetic (sliders/canvas), space:screen = real OS drag.", "{\"from_x\":100,\"from_y\":200,\"to_x\":100,\"to_y\":320,\"space\":\"page\"}"),
         ("browser_act", "Run a validated browser sequence in one call.", "{\"steps\":[{\"op\":\"navigate\",\"url\":\"https://example.com\"},{\"op\":\"text\"}]}"),
         ("browser_files", "Toggle the shared-files drawer over the page.", "{\"open\":true}"),
         ("browser_saved_links", "Read the user's saved account links (label + URL, never credentials). Use query for one match; omit to list all. Read-only.", "{\"query\":\"facebook\"}"),
@@ -354,6 +409,8 @@ fn help_json(filter: Option<&str>) -> String {
             "hover -> browser_hover {id}, then browser_click_id on the revealed menu",
             "fill -> browser_fill {target:\"Message\",text:\"...\"} or browser_type_id {id,text}; both handle contenteditable, then browser_key {key:\"Enter\"}",
             "accounts -> browser_saved_links {query?} for the user's own saved links, then browser_navigate",
+            "drag -> browser_drag_id {from,to} for element drags; browser_drag {space:\"page\"} for sliders/canvas; space:\"screen\" for real-mouse drags",
+            "scroll -> browser_scroll_to {id} or browser_scroll_into_view {text} first; browser_scroll (wheel) only for canvas-locked pages",
             "files -> browser_shared_dir, then browser_shared_list/read/write (sandboxed to the user-profile shared folder)"
         ],
         "tools": selected,
@@ -436,7 +493,7 @@ impl BrowserService {
         } else {
             (p.x, p.y)
         };
-        pack(ipc::call(Command::Click { x, y, button }).await)
+        pack(ipc::call(Command::Click { x, y, button, verify: p.verify }).await)
     }
 
     #[tool(description = "Scroll at point (dy>0 down). {\"x\":800,\"y\":400,\"dx\":0,\"dy\":300}")]
@@ -463,6 +520,55 @@ impl BrowserService {
         Parameters(p): Parameters<KeyParams>,
     ) -> Result<String, McpError> {
         pack(ipc::call(Command::Key { key: p.key }).await)
+    }
+
+    #[tool(description = "Drag one layout element onto another (synthetic in-page drag; HTML5 DnD or pointer events). Returns {path,dropped,moved}. {\"from\":\"e12\",\"to\":\"e4\"}")]
+    async fn browser_drag_id(
+        &self,
+        Parameters(p): Parameters<DragIdParams>,
+    ) -> Result<String, McpError> {
+        ensure_fresh_layout().await?;
+        pack(ipc::call(Command::DragId {
+            from: p.from,
+            to: p.to,
+            steps: p.steps,
+        }).await)
+    }
+
+    #[tool(description = "Drag between two points. space:\"page\" = synthetic in-page drag (sliders, canvas, no real cursor); space:\"screen\" = real OS mouse drag (default). Returns path/moved or drag result. {\"from_x\":100,\"from_y\":200,\"to_x\":100,\"to_y\":320,\"space\":\"page\"}")]
+    async fn browser_drag(
+        &self,
+        Parameters(p): Parameters<DragParams>,
+    ) -> Result<String, McpError> {
+        let button = match p.button.as_deref().unwrap_or("left").to_lowercase().as_str() {
+            "left" => MouseButton::Left,
+            "right" => MouseButton::Right,
+            "middle" => MouseButton::Middle,
+            other => {
+                return Err(McpError::invalid_params(
+                    format!("button must be left, right, or middle; got {other}"),
+                    None,
+                ))
+            }
+        };
+        pack(ipc::call(Command::Drag {
+            from_x: p.from_x,
+            from_y: p.from_y,
+            to_x: p.to_x,
+            to_y: p.to_y,
+            button,
+            steps: p.steps,
+            space: p.space,
+        }).await)
+    }
+
+    #[tool(description = "Scroll a layout element into centre view by ID. {\"id\":\"e7\"}")]
+    async fn browser_scroll_to(
+        &self,
+        Parameters(p): Parameters<ScrollToParams>,
+    ) -> Result<String, McpError> {
+        ensure_fresh_layout().await?;
+        pack(ipc::call(Command::ScrollTo { id: p.id }).await)
     }
 
     #[tool(description = "Get page rectangle. {}")]
@@ -502,11 +608,11 @@ impl BrowserService {
     #[tool(description = "Click by layout ID in the DOM (no cursor movement). {\"id\":\"e3\"}")]
     async fn browser_click_id(
         &self,
-        Parameters(p): Parameters<IdParams>,
+        Parameters(p): Parameters<ClickIdParams>,
     ) -> Result<String, McpError> {
         ensure_fresh_layout().await?;
         // ID clicks are DOM-targeted by default: exact element, no cursor movement.
-        pack(ipc::call(Command::DomClick { id: p.id }).await)
+        pack(ipc::call(Command::DomClick { id: p.id, verify: p.verify }).await)
     }
 
     #[tool(description = "Fill a textbox or contenteditable by ID in one DOM call. {\"id\":\"e5\",\"text\":\"hello\"}")]
@@ -686,7 +792,7 @@ impl BrowserService {
                         McpError::invalid_params("click_id needs id", None)
                     })?;
                     ensure_fresh_layout().await?;
-                    pack(ipc::call(Command::DomClick { id }).await)
+                    pack(ipc::call(Command::DomClick { id, verify: None }).await)
                 }
                 "type_id" => {
                     let id = step.id.clone().ok_or_else(|| {
@@ -886,7 +992,7 @@ mod tests {
     fn help_lists_every_tool() {
         let value: serde_json::Value = serde_json::from_str(&help_json(None)).unwrap();
         let tools = value.get("tools").and_then(|v| v.as_array()).unwrap();
-        assert_eq!(tools.len(), 40);
+        assert_eq!(tools.len(), 43);
     }
 
     #[test]

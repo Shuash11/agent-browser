@@ -29,6 +29,7 @@ $files = @(
   "assets/terminal/toolbar.html",
   "assets/terminal/divider.html",
   "assets/terminal/newtab.html",
+  "assets/terminal/settings.html",
   "assets/terminal/tabs.html",
   "assets/terminal/model.html",
   "assets/terminal/theme.css",

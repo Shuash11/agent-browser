@@ -32,8 +32,23 @@ pub enum Command {
     /// Capture the current content viewport to a PNG file; returns its path.
     Screenshot { path: String },
     Move { x: i32, y: i32 },
-    Click { x: i32, y: i32, button: MouseButton },
+    Click { x: i32, y: i32, button: MouseButton, verify: Option<bool> },
     Scroll { x: i32, y: i32, dx: i32, dy: i32 },
+    /// Real OS drag: press at the from-point, interpolated moves, release at
+    /// the to-point. The GUI may rewrite page-space drags to the JS path.
+    Drag {
+        from_x: i32,
+        from_y: i32,
+        to_x: i32,
+        to_y: i32,
+        button: MouseButton,
+        steps: Option<u32>,
+        space: Option<String>,
+    },
+    /// Synthetic in-page drag between two cached layout elements.
+    DragId { from: String, to: String, steps: Option<u32> },
+    /// Scroll a cached layout element into centre view.
+    ScrollTo { id: String },
     /// Type text at the current focus. Password fields are rejected by policy.
     Type { text: String },
     /// Press a named key (e.g. "Enter", "Ctrl+L", "Escape").
@@ -54,7 +69,7 @@ pub enum Command {
     /// Return the harness-cached layout snapshot (optionally refreshed).
     Layout { refresh: bool },
     /// Click an element by its cached layout ID.
-    ClickId { id: String },
+    ClickId { id: String, verify: Option<bool> },
     /// Type into an element by its cached layout ID.
     TypeId { id: String, text: String },
     /// Close a tab by its stable index.
@@ -86,7 +101,8 @@ pub enum Command {
     /// Resolve a layout ID to screen coordinates without returning the full layout.
     ResolveId { id: String, refresh: bool },
     /// Click a layout element directly in the DOM (no OS cursor movement).
-    DomClick { id: String },
+    /// verify:true reports whether the page changed after the click.
+    DomClick { id: String, verify: Option<bool> },
     /// Fill a text input or contenteditable in the DOM with proper input events.
     DomFill { id: Option<String>, target: Option<String>, text: String },
     /// Read back the focused element after typing; reports focus_not_acquired.
@@ -153,11 +169,22 @@ pub struct ActStep {
 }
 
 /// Actions that carry coordinates and must be checked against the viewport.
+/// For drags this is the FROM point; the TO point is checked separately so a
+/// drag cannot start or end inside harness chrome.
 pub fn action_point(cmd: &Command) -> Option<(i32, i32)> {
     match cmd {
         Command::Move { x, y }
         | Command::Click { x, y, .. }
         | Command::Scroll { x, y, .. } => Some((*x, *y)),
+        Command::Drag { from_x, from_y, .. } => Some((*from_x, *from_y)),
+        _ => None,
+    }
+}
+
+/// Second coordinate point of an action, when it has one (drag TO point).
+pub fn action_point_secondary(cmd: &Command) -> Option<(i32, i32)> {
+    match cmd {
+        Command::Drag { to_x, to_y, .. } => Some((*to_x, *to_y)),
         _ => None,
     }
 }
@@ -178,14 +205,24 @@ mod tests {
 
     #[test]
     fn coordinate_actions_are_identified() {
-        let click = Command::Click { x: 5, y: 9, button: MouseButton::Left };
+        let click = Command::Click { x: 5, y: 9, button: MouseButton::Left, verify: None };
         assert_eq!(action_point(&click), Some((5, 9)));
         assert_eq!(action_point(&Command::Type { text: "hi".into() }), None);
     }
 
     #[test]
+    fn drag_points_are_identified() {
+        let drag = Command::Drag {
+            from_x: 1, from_y: 2, to_x: 30, to_y: 40,
+            button: MouseButton::Left, steps: None, space: None,
+        };
+        assert_eq!(action_point(&drag), Some((1, 2)));
+        assert_eq!(action_point_secondary(&drag), Some((30, 40)));
+    }
+
+    #[test]
     fn command_round_trip() {
-        let cmd = Command::Click { x: 12, y: 34, button: MouseButton::Right };
+        let cmd = Command::Click { x: 12, y: 34, button: MouseButton::Right, verify: Some(true) };
         let json = serde_json::to_string(&cmd).unwrap();
         let back: Command = serde_json::from_str(&json).unwrap();
         assert_eq!(back, cmd);
