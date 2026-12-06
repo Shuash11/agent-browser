@@ -745,12 +745,12 @@ pub fn page_state_js() -> String {
     js.push_str(
         r#");var out={url:location.href,title:document.title,controls:scan,media:[],dialogs:[],progress:[]};
         function rect(e){var r=e.getBoundingClientRect();return {x:Math.round(r.left),y:Math.round(r.top),w:Math.round(r.width),h:Math.round(r.height)};}
-        var seen=0;
+        var seen=0,imgSeen=0;
         document.querySelectorAll('video,canvas,img').forEach(function(e){
           if(seen>=12)return;var r=rect(e);if(r.w<8||r.h<8)return;seen++;
           if(e.tagName==='VIDEO'){out.media.push({tag:'video',currentTime:Math.round((e.currentTime||0)*10)/10,paused:!!e.paused,duration:isFinite(e.duration)?Math.round(e.duration*10)/10:0,rect:r});}
           else if(e.tagName==='CANVAS'){out.media.push({tag:'canvas',w:e.width,h:e.height,rect:r});}
-          else{out.media.push({tag:'img',alt:(e.getAttribute('alt')||'').slice(0,80),rect:r});}
+          else{out.media.push({tag:'img',index:imgSeen,alt:(e.getAttribute('alt')||'').slice(0,80),src:(e.currentSrc||e.src||'').slice(0,200),rect:r});imgSeen++;}
         });
         document.querySelectorAll('[role=dialog],[role=alertdialog],[role=menu]').forEach(function(e){
           var r=rect(e);if(r.w<4)return;
@@ -764,6 +764,72 @@ pub fn page_state_js() -> String {
         return __r;})()"#,
     );
     js
+}
+
+/// Minimal base64 decoder for canvas PNG exports (no new dependency).
+fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut acc: u32 = 0;
+    let mut bits: u32 = 0;
+    for byte in input.bytes() {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            _ => return None,
+        } as u32;
+        acc = (acc << 6) | value;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1u32 << bits).wrapping_sub(1);
+        }
+    }
+    if out.is_empty() { None } else { Some(out) }
+}
+
+/// Keep downloaded image filenames inside the downloads folder.
+fn safe_image_filename(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("image.png").trim();
+    let cleaned: String = base.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+        .take(120)
+        .collect();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        "image.png".to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// Save an in-page image by its index in the media list reported by
+/// browser_page_state. Uses a synchronous canvas export so client-side
+/// blob:/data: images (for example generated chat images) can be downloaded
+/// even when WebView2 does not surface a normal download event.
+pub fn save_image_js(index: usize, filename: &str) -> String {
+    let name = serde_json::to_string(filename).unwrap_or_else(|_| "\"image.png\"".to_string());
+    format!(
+        r#"(function(){{try{{
+var imgs=[];var all=document.querySelectorAll('video,canvas,img');
+for(var i=0;i<all.length&&imgs.length<12;i++){{
+  var e=all[i];var r=e.getBoundingClientRect();
+  if(r.width>=8&&r.height>=8&&e.tagName==='IMG')imgs.push(e);
+}}
+var img=imgs[{index}];
+if(!img)return JSON.stringify({{ok:false,reason:'image_not_found'}});
+if(!img.complete||!img.naturalWidth)return JSON.stringify({{ok:false,reason:'image_not_loaded'}});
+var c=document.createElement('canvas');c.width=img.naturalWidth;c.height=img.naturalHeight;
+c.getContext('2d').drawImage(img,0,0);
+var url=c.toDataURL('image/png');
+return JSON.stringify({{ok:true,data:url.slice(url.indexOf(',')+1),mime:'image/png',name:{name}}});
+}}catch(e){{return JSON.stringify({{ok:false,reason:'export_failed',message:String(e&&e.message||e)}});}}}})()"#,
+        index = index,
+        name = name,
+    )
 }
 
 /// Scroll one layout element into centre view (handles nested scrollables).
@@ -1617,6 +1683,9 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut active = 0usize;
     let mut files_open = vec![false; tabs.len()];
+    // Temporary hidden WebViews that perform agent-requested downloads; kept
+    // alive until the download completes or the app exits.
+    let mut download_views: Vec<wry::WebView> = Vec::new();
     let mut titles = vec!["New Tab".to_string(), "New Tab".to_string(),
                           "New Tab".to_string(), "New Tab".to_string()];
     let mut urls = tab_urls.clone();
@@ -2021,6 +2090,144 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         let _ = reply.send(crate::protocol::Response::Ok {
                             message: "shared files drawer toggled".into(),
                         });
+                        return;
+                    }
+                    if let crate::protocol::Command::Download { url, filename } = &cmd {
+                        let policy = crate::policy::policy();
+                        controller.log_command(&cmd, policy.allow_url_navigation);
+                        if !policy.allow_url_navigation {
+                            let _ = reply.send(crate::protocol::Response::Error {
+                                message: "URL navigation is disabled in agent-policy.json".into(),
+                            });
+                            return;
+                        }
+                        let target = match navigation_url(url) {
+                            Some(u) => u,
+                            None => {
+                                let _ = reply.send(crate::protocol::Response::Error {
+                                    message: "URL could not be parsed".into(),
+                                });
+                                return;
+                            }
+                        };
+                        let suggested = filename.clone().unwrap_or_else(|| {
+                            url::Url::parse(&target).ok()
+                                .and_then(|u| u.path_segments().and_then(|s| s.last()).map(|s| s.to_string()))
+                                .unwrap_or_else(|| "download".to_string())
+                        });
+                        let path = downloads.join(safe_image_filename(&suggested));
+                        let target_path = path.clone();
+                        let log_dir = logs.clone();
+                        let dl_url = target.clone();
+                        match WebViewBuilder::new_with_web_context(&mut context)
+                            .with_bounds(rect(0, 0, 1, 1))
+                            .with_url("about:blank")
+                            .with_download_started_handler(move |_url, p| {
+                                *p = target_path.clone();
+                                true
+                            })
+                            .with_download_completed_handler(move |url, p, ok| {
+                                let line = format!("{}\n", serde_json::json!({
+                                    "url": url,
+                                    "path": p.as_ref().map(|p| p.to_string_lossy().to_string()),
+                                    "ok": ok,
+                                }));
+                                let _ = fs::OpenOptions::new().create(true).append(true)
+                                    .open(log_dir.join("downloads.jsonl"))
+                                    .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+                            })
+                            .build_as_child(&window)
+                        {
+                            Ok(view) => {
+                                let _ = view.load_url(&dl_url);
+                                download_views.push(view);
+                                let text = serde_json::json!({
+                                    "ok": true,
+                                    "path": path.to_string_lossy(),
+                                    "status": "download_started",
+                                }).to_string();
+                                let _ = reply.send(crate::protocol::Response::Text { text });
+                            }
+                            Err(e) => {
+                                let _ = reply.send(crate::protocol::Response::Error {
+                                    message: format!("could not start download: {e}"),
+                                });
+                            }
+                        }
+                        return;
+                    }
+                    if let crate::protocol::Command::SaveImage { id, filename } = &cmd {
+                        let index = id.strip_prefix('e')
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .map(|n| n.saturating_sub(1))
+                            .or_else(|| id.parse::<usize>().ok())
+                            .unwrap_or(0);
+                        let requested_name = filename.clone().unwrap_or_default();
+                        let js = save_image_js(index, &requested_name);
+                        controller.log_command(&cmd, true);
+                        let out_dir = downloads.clone();
+                        let slot = Arc::new(Mutex::new(Some(reply)));
+                        let slot_cb = slot.clone();
+                        if let Err(e) = tabs[active].evaluate_script_with_callback(&js, move |value| {
+                            if let Some(reply) = slot_cb.lock().unwrap().take() {
+                                let mut parsed: serde_json::Value =
+                                    serde_json::from_str(&value).unwrap_or(serde_json::Value::Null);
+                                if let serde_json::Value::String(inner) = &parsed {
+                                    parsed = serde_json::from_str(inner)
+                                        .unwrap_or(serde_json::Value::Null);
+                                }
+                                if parsed.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+                                    let reason = parsed.get("reason").and_then(|v| v.as_str())
+                                        .unwrap_or("export_failed");
+                                    let detail = parsed.get("message").and_then(|v| v.as_str())
+                                        .unwrap_or("");
+                                    let _ = reply.send(crate::protocol::Response::Error {
+                                        message: format!("image export failed: {reason}{}",
+                                            if detail.is_empty() { String::new() } else { format!(" ({detail})") }),
+                                    });
+                                    return;
+                                }
+                                let data = parsed.get("data").and_then(|v| v.as_str()).unwrap_or("");
+                                match decode_base64(data) {
+                                    Some(bytes) => {
+                                        let suggested = parsed.get("name").and_then(|v| v.as_str())
+                                            .unwrap_or("image.png");
+                                        let name = if requested_name.trim().is_empty() {
+                                            suggested
+                                        } else {
+                                            &requested_name
+                                        };
+                                        let path = out_dir.join(safe_image_filename(name));
+                                        match std::fs::write(&path, &bytes) {
+                                            Ok(()) => {
+                                                let text = serde_json::json!({
+                                                    "ok": true,
+                                                    "path": path.to_string_lossy(),
+                                                    "bytes": bytes.len(),
+                                                }).to_string();
+                                                let _ = reply.send(crate::protocol::Response::Text { text });
+                                            }
+                                            Err(e) => {
+                                                let _ = reply.send(crate::protocol::Response::Error {
+                                                    message: format!("could not write image: {e}"),
+                                                });
+                                            }
+                                        }
+                                    }
+                                    None => {
+                                        let _ = reply.send(crate::protocol::Response::Error {
+                                            message: "image data was empty or malformed".into(),
+                                        });
+                                    }
+                                }
+                            }
+                        }) {
+                            if let Some(reply) = slot.lock().unwrap().take() {
+                                let _ = reply.send(crate::protocol::Response::Error {
+                                    message: format!("image export failed: {e}"),
+                                });
+                            }
+                        }
                         return;
                     }
                     if let crate::protocol::Command::SavedLinks { query } = &cmd {
@@ -3230,7 +3437,33 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{files_import_json, navigation_url};
+    use super::{decode_base64, files_import_json, navigation_url, safe_image_filename, save_image_js};
+
+    #[test]
+    fn base64_decodes_png_header() {
+        // 1x1 transparent PNG, base64 payload after the data-URL comma.
+        let data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        let bytes = decode_base64(data).unwrap();
+        assert_eq!(&bytes[..4], &[0x89, b'P', b'N', b'G']);
+    }
+
+    #[test]
+    fn download_filenames_cannot_escape_downloads_folder() {
+        assert_eq!(safe_image_filename("../../secret.png"), "secret.png");
+        assert_eq!(safe_image_filename("C:\\Windows\\evil.png"), "evil.png");
+        assert_eq!(safe_image_filename(".."), "image.png");
+        assert_eq!(safe_image_filename(""), "image.png");
+        assert_eq!(safe_image_filename("my photo?v=2.png"), "my_photo_v_2.png");
+    }
+
+    #[test]
+    fn image_export_js_uses_canvas_and_returns_base64() {
+        let js = save_image_js(0, "image.png");
+        assert!(js.contains("getContext('2d').drawImage"));
+        assert!(js.contains("toDataURL('image/png')"));
+        assert!(js.contains("image_not_loaded"));
+        assert!(js.contains("imgs[0]"));
+    }
 
     #[test]
     fn bare_host_gets_https() {

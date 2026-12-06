@@ -45,7 +45,7 @@ pub fn load(path: &Path) -> Vec<SavedLink> {
         Ok(text) => text,
         Err(_) => return Vec::new(),
     };
-    let parsed: serde_json::Value = match serde_json::from_str(&text) {
+    let parsed: serde_json::Value = match serde_json::from_str(text.trim_start_matches('\u{feff}')) {
         Ok(value) => value,
         Err(_) => return Vec::new(),
     };
@@ -163,6 +163,16 @@ mod tests {
         assert_eq!(stored[1].url, "https://github.com/me/project");
         let loaded = load(&path);
         assert_eq!(loaded, stored);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn utf8_bom_is_tolerated() {
+        let path = temp_path("bom");
+        fs::write(&path, "\u{feff}[{\"label\":\"Facebook\",\"url\":\"https://facebook.com\"}]").unwrap();
+        let loaded = load(&path);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].label, "Facebook");
         let _ = fs::remove_file(&path);
     }
 

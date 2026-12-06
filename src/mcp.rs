@@ -294,6 +294,30 @@ pub struct SavedLinksParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct OpenSavedParams {
+    /// Exact saved label from the user's Settings (case-insensitive), e.g. "Facebook".
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct DownloadParams {
+    /// Direct http(s) file URL (audio, PDF, image, document). Bare hosts get https://.
+    pub url: String,
+    /// Optional filename; saved inside the user's Agent Browser downloads folder.
+    #[serde(default)]
+    pub filename: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SaveImageParams {
+    /// Image index from browser_page_state media[] (tag:"img", field "index").
+    pub index: usize,
+    /// Optional filename; saved inside the user's Agent Browser downloads folder.
+    #[serde(default)]
+    pub filename: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct PolicyParams {
     /// Re-read agent-policy.json before returning it.
     pub reload: Option<bool>,
@@ -387,6 +411,8 @@ fn help_json(filter: Option<&str>) -> String {
         ("browser_get_viewport", "Get the page rectangle.", "{}"),
         ("browser_screenshot", "Save an image of the page or one element (id). Downscaled JPEG by default; full_quality:true for native PNG. Last resort for reading.", "{\"path\":\"C:\\\\temp\\\\page.png\",\"id\":\"e12\"}"),
         ("browser_page_state", "One-call page state: fresh control IDs, video/canvas/img positions and playback, dialogs, progress text. Prefer over screenshots.", "{}"),
+        ("browser_save_image", "Download an in-page image by its browser_page_state media index (works for blob:/generated images). Saved to your Agent Browser downloads folder.", "{\"index\":0,\"filename\":\"image.png\"}"),
+        ("browser_download", "Download any web file (audio, PDF, image, document) by URL into your Agent Browser downloads folder. Web files only; never bypass logins or paywalls.", "{\"url\":\"https://example.com/file.pdf\",\"filename\":\"file.pdf\"}"),
         ("browser_dock", "Dock terminal left or bottom.", "{\"mode\":\"left\"}"),
         ("browser_focus", "Bring the harness window forward.", "{}"),
         ("browser_policy", "Read policy; reload=true re-reads file.", "{\"reload\":false}"),
@@ -402,6 +428,7 @@ fn help_json(filter: Option<&str>) -> String {
         ("browser_act", "Run a validated browser sequence in one call.", "{\"steps\":[{\"op\":\"navigate\",\"url\":\"https://example.com\"},{\"op\":\"text\"}]}"),
         ("browser_files", "Toggle the shared-files drawer over the page.", "{\"open\":true}"),
         ("browser_saved_links", "Read the user's saved account links (label + URL, never credentials). Use query for one match; omit to list all. Read-only.", "{\"query\":\"facebook\"}"),
+        ("browser_open_saved", "Open one saved account link by its exact label in a NEW tab (current tab preserved). The catalog is not returned.", "{\"name\":\"Facebook\"}"),
         ("browser_shared_dir", "Show the shared files folder (user profile).", "{}"),
         ("browser_shared_list", "List shared files.", "{\"path\":\"notes\"}"),
         ("browser_shared_read", "Read shared UTF-8 text.", "{\"path\":\"notes/a.txt\"}"),
@@ -419,10 +446,12 @@ fn help_json(filter: Option<&str>) -> String {
             "search -> browser_search {query} (new tab by default)",
             "open -> browser_navigate {url} (new tab by default); reuse:true only when the user asks to replace the current tab",
             "read -> browser_page_text, then browser_layout",
+            "download image -> browser_page_state (media[].index), then browser_save_image {index}",
+            "download file -> browser_download {url, filename?} for audio/PDF/documents/web files",
             "click -> browser_click_id {id}; if id rejected, browser_layout {refresh:true}",
             "hover -> browser_hover {id}, then browser_click_id on the revealed menu",
             "fill -> browser_fill {target:\"Message\",text:\"...\"} or browser_type_id {id,text}; both handle contenteditable, then browser_key {key:\"Enter\"}",
-            "accounts -> browser_saved_links {query?} for the user's own saved links, then browser_navigate",
+            "accounts -> browser_open_saved {name} to open one saved link in a new tab; browser_saved_links {query?} only when the user asks to view links",
             "drag -> browser_drag_id {from,to} for element drags; browser_drag {space:\"page\"} for sliders/canvas; space:\"screen\" for real-mouse drags",
             "scroll -> browser_scroll_to {id} or browser_scroll_into_view {text} first; browser_scroll (wheel) only for canvas-locked pages",
             "files -> browser_shared_dir, then browser_shared_list/read/write (sandboxed to the user-profile shared folder)"
@@ -894,6 +923,72 @@ impl BrowserService {
         pack(ipc::call(Command::SavedLinks { query: p.query }).await)
     }
 
+    #[tool(description = "Open a saved account link by its exact label in a NEW tab; the user's current tab is preserved. Only the label is needed; the full catalog is never returned. {\"name\":\"Facebook\"}")]
+    async fn browser_open_saved(
+        &self,
+        Parameters(p): Parameters<OpenSavedParams>,
+    ) -> Result<String, McpError> {
+        let needle = p.name.trim();
+        if needle.is_empty() {
+            return Err(McpError::invalid_params("name is required", None));
+        }
+        let raw = pack(ipc::call(Command::SavedLinks {
+            query: Some(needle.to_string()),
+        }).await)?;
+        let data: serde_json::Value = serde_json::from_str(&raw)
+            .map_err(|e| McpError::internal_error(format!("saved links response error: {e}"), None))?;
+        let items = data.get("links").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let exact = items.iter().find(|item| {
+            item.get("label").and_then(|v| v.as_str())
+                .map(|label| label.eq_ignore_ascii_case(needle))
+                .unwrap_or(false)
+        });
+        let chosen = match exact {
+            Some(item) => item,
+            None if items.len() == 1 => &items[0],
+            None if items.is_empty() => {
+                return Err(McpError::invalid_params(
+                    format!("no saved link named '{needle}'"), None,
+                ));
+            }
+            None => {
+                let labels: Vec<&str> = items.iter()
+                    .filter_map(|i| i.get("label").and_then(|v| v.as_str()))
+                    .collect();
+                return Err(McpError::invalid_params(
+                    format!("multiple saved links match '{needle}': {}", labels.join(", ")), None,
+                ));
+            }
+        };
+        let url = chosen.get("url").and_then(|v| v.as_str()).ok_or_else(|| {
+            McpError::internal_error("saved link has no URL", None)
+        })?;
+        pack(ipc::call(Command::NewTab { url: Some(url.to_string()) }).await)
+    }
+
+    #[tool(description = "Download any web file (audio, PDF, image, document) by URL into the Agent Browser downloads folder. Web files only: never bypass logins or paywalls. {\"url\":\"https://example.com/file.pdf\",\"filename\":\"file.pdf\"}")]
+    async fn browser_download(
+        &self,
+        Parameters(p): Parameters<DownloadParams>,
+    ) -> Result<String, McpError> {
+        pack(ipc::call(Command::Download {
+            url: p.url,
+            filename: p.filename,
+        }).await)
+    }
+
+    #[tool(description = "Save an in-page image to the Agent Browser downloads folder. Use the index from browser_page_state media[] where tag is \"img\". Works for generated/blob images that normal download clicks miss. {\"index\":0,\"filename\":\"image.png\"}")]
+    async fn browser_save_image(
+        &self,
+        Parameters(p): Parameters<SaveImageParams>,
+    ) -> Result<String, McpError> {
+        let id = format!("e{}", p.index + 1);
+        pack(ipc::call(Command::SaveImage {
+            id,
+            filename: p.filename,
+        }).await)
+    }
+
     #[tool(description = "Shared files folder in the user profile. {}")]
     async fn browser_shared_dir(&self) -> Result<String, McpError> {
         let root = shared_root();
@@ -1018,7 +1113,7 @@ mod tests {
     fn help_lists_every_tool() {
         let value: serde_json::Value = serde_json::from_str(&help_json(None)).unwrap();
         let tools = value.get("tools").and_then(|v| v.as_array()).unwrap();
-        assert_eq!(tools.len(), 44);
+        assert_eq!(tools.len(), 47);
     }
 
     #[test]

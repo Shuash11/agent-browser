@@ -131,6 +131,10 @@ pub enum Command {
     /// Read the user's saved account links (label + URL only, never
     /// credentials). Read-only: only the GUI Settings tab can write.
     SavedLinks { query: Option<String> },
+    /// Save an in-page image (including blob:/data: sources) to the downloads folder.
+    SaveImage { id: String, filename: Option<String> },
+    /// Download any web file (audio, PDF, images, documents) through the browser session.
+    Download { url: String, filename: Option<String> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
