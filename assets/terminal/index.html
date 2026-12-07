@@ -39,9 +39,10 @@
   #bar .sub { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden;
               text-overflow: ellipsis; font-family: var(--mono); }
   @media (max-width: 760px) {
-    .brand .sub, .brand .sep, #update-status { display: none; }
+    .brand .sub, .brand .sep { display: none; }
     #bar { gap: 5px; padding: 0 10px; }
     #bar > button { padding: 2px 8px; }
+    #update-status { max-width: 88px; font-size: 9px; }
   }
   .sep { width: 1px; height: 14px; background: var(--line-strong); flex: none; margin: 0 2px; }
 
@@ -58,6 +59,44 @@
     color: var(--muted); font-size: 10px; font-family: var(--mono); white-space: nowrap;
     max-width: 150px; overflow: hidden; text-overflow: ellipsis;
   }
+
+  #updateOverlay {
+    position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+    padding: var(--space-4); background: rgba(0,0,0,.58); z-index: 50;
+  }
+  #updateOverlay.open { display: flex; }
+  #updateCard {
+    width: min(440px, 100%); max-height: 100%; overflow: auto;
+    background: var(--surface-solid); border: 1px solid var(--line-strong);
+    border-radius: var(--radius-lg); box-shadow: var(--shadow-panel);
+    padding: var(--space-4); color: var(--text);
+  }
+  #updateCard .eyebrow {
+    display: flex; align-items: center; gap: 8px; color: var(--muted);
+    font-size: 10px; letter-spacing: .12em; text-transform: uppercase; margin-bottom: 8px;
+  }
+  #updateCard .eyebrow::before {
+    content: ''; width: 7px; height: 7px; border-radius: 50%;
+    background: var(--accent); box-shadow: 0 0 8px rgba(10,132,255,.5);
+  }
+  #updateTitle { font-size: 15px; font-weight: 600; line-height: 1.3; margin: 0 0 8px; }
+  #updateVersion {
+    display: inline-block; font-family: var(--mono); font-size: 11px; color: var(--accent-hover);
+    background: var(--accent-soft); border-radius: var(--radius-sm); padding: 2px 8px; margin-bottom: 12px;
+  }
+  #updateNotes {
+    color: var(--text-2); font-size: 12px; line-height: 1.55; white-space: pre-wrap;
+    max-height: 180px; overflow: auto; margin-bottom: var(--space-4);
+  }
+  #updateMessage { color: var(--text-2); font-size: 12px; line-height: 1.55; margin-bottom: var(--space-4); }
+  #updateActions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+  #updateActions button { min-height: 30px; padding: 0 14px; font-size: 11px; font-weight: 500; border-radius: var(--pill); }
+  #updateActions button.primary {
+    color: var(--accent-hover); background: var(--accent-soft); border-color: rgba(10,132,255,.45);
+  }
+  #updateActions button.primary:hover { background: rgba(10,132,255,.22); border-color: var(--accent); }
+  #updateActions button.ghost { color: var(--text-2); background: transparent; }
+  @media (prefers-reduced-motion: reduce) { #updateOverlay, #updateCard { transition: none !important; } }
 
   #term {
     position: absolute; top: 40px; left: 0; right: 0; bottom: 0;
@@ -92,6 +131,16 @@
   <button id="dock" aria-label="Toggle terminal dock position">Dock: Left</button>
 </div>
 <div id="term"></div>
+<div id="updateOverlay" role="dialog" aria-modal="true" aria-labelledby="updateTitle">
+  <div id="updateCard">
+    <div class="eyebrow">Agent Browser update</div>
+    <h2 id="updateTitle">Update available</h2>
+    <span id="updateVersion" hidden></span>
+    <div id="updateNotes" hidden></div>
+    <div id="updateMessage" hidden></div>
+    <div id="updateActions"></div>
+  </div>
+</div>
 <script>
   function send(msg) { window.chrome.webview.postMessage(JSON.stringify(msg)); }
   window.__setDock = function (mode) {
@@ -114,6 +163,52 @@
   window.__setUpdateStatus = function (s) {
     document.getElementById('update-status').textContent = s;
   };
+
+  var updateOverlay = document.getElementById('updateOverlay');
+  var updateTitle = document.getElementById('updateTitle');
+  var updateVersion = document.getElementById('updateVersion');
+  var updateNotes = document.getElementById('updateNotes');
+  var updateMessage = document.getElementById('updateMessage');
+  var updateActions = document.getElementById('updateActions');
+  var lastUpdateTrigger = null;
+
+  function chooseUpdate(action) {
+    updateOverlay.classList.remove('open');
+    if (lastUpdateTrigger && lastUpdateTrigger.focus) lastUpdateTrigger.focus();
+    send({ type: 'update_action', value: action });
+  }
+  function updateButton(label, action, primary) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = label;
+    if (primary) b.className = 'primary';
+    b.addEventListener('click', function () { chooseUpdate(action); });
+    return b;
+  }
+  window.__showUpdateDialog = function (payload) {
+    var data = payload || {};
+    lastUpdateTrigger = document.activeElement;
+    updateActions.textContent = '';
+    updateTitle.textContent = data.title || 'Update available';
+    updateVersion.textContent = data.version || '';
+    updateVersion.hidden = !data.version;
+    updateNotes.textContent = data.notes || '';
+    updateNotes.hidden = !data.notes;
+    updateMessage.textContent = data.message || '';
+    updateMessage.hidden = !data.message;
+    (data.actions || [{ label: 'Close', action: 'close' }]).forEach(function (a) {
+      updateActions.appendChild(updateButton(a.label, a.action, !!a.primary));
+    });
+    updateOverlay.classList.add('open');
+    var first = updateActions.querySelector('button');
+    if (first && first.focus) first.focus();
+  };
+  updateOverlay.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      chooseUpdate('close');
+    }
+  });
   window.onerror = function (m) { send({ type: 'jserror', message: String(m) }); };
 </script>
 <script src="xterm.min.js"></script>
