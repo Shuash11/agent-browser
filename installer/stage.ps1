@@ -28,6 +28,7 @@ $files = @(
   "assets/terminal/index.html",
   "assets/terminal/toolbar.html",
   "assets/terminal/divider.html",
+  "assets/terminal/rail.html",
   "assets/terminal/newtab.html",
   "assets/terminal/settings.html",
   "assets/terminal/tabs.html",

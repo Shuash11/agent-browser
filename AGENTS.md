@@ -9,6 +9,7 @@ The user can see this session in the left panel while a Chromium-based page sits
 - The left panel is a plain shell (xterm.js + ConPTY) opened in the app directory. OpenCode does **not** start automatically. Run `opencode-harness C:\path\to\project` to start it with the harness config and your project. `AGENT_BROWSER_HARNESS=1` and `HARNESS.md` confirm you are inside the app. The right panel is the user's page (WebView2).
 - The default harness config inherits the provider/model selected in your OpenCode configuration (`opencode.jsonc` or `.opencode/opencode.jsonc`). `opencode.cloud.jsonc` is only an optional NVIDIA example profile; do not assume NVIDIA is active.
 - An 8 px draggable divider separates them. The user can dock your panel left or bottom.
+- The terminal panel has its own tab strip. Each terminal is a fresh OpenCode session; the user can add, switch, and close terminals there, or hide the whole panel and restore it from the edge rail.
 - Your cwd is the Agent Browser app directory; you can read its source and this file.
 - Never claim you are running in a normal shell.
 

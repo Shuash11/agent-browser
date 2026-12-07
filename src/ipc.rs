@@ -22,8 +22,12 @@ pub enum UserEvent {
         tab: usize,
         then_type: Option<String>,
     },
-    /// Output chunk from the embedded OpenCode PTY.
-    TermOutput { data: String },
+    /// Output chunk from the embedded OpenCode PTY for a terminal tab.
+    TermOutput { tab: usize, data: String },
+    /// Keyboard input for the active terminal tab.
+    TerminalInput { data: String },
+    /// Resize for the active terminal tab.
+    TerminalResize { cols: u16, rows: u16 },
     /// The xterm.js page is ready to receive output.
     TermReady,
     /// Layout change requested by the terminal/split UI.
@@ -44,6 +48,8 @@ pub enum UserEvent {
         reply: oneshot::Sender<Response>,
         tab: usize,
     },
+    /// Terminal tab actions from the terminal header: new, switch, close, hide, show.
+    TerminalAction { kind: String, index: Option<usize> },
     /// User clicked "Check for updates" in the terminal header.
     UpdateCheck,
     /// Result of the background GitHub release check.

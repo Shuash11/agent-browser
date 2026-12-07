@@ -79,6 +79,8 @@ const MIN_WINDOW_W: u32 = 1100;
 const MIN_WINDOW_H: u32 = 680;
 const TERMINAL_W: i32 = 500;
 const DIVIDER_W: i32 = 8;
+const RAIL_W: i32 = 28;
+const MAX_TERM_BUFFER: usize = 1_000_000;
 const TAB_H: i32 = 40;
 const MIN_TERM: i32 = 240;
 const TOOLBAR_H: i32 = 44;
@@ -166,6 +168,79 @@ fn tab_snapshot(
         .collect()
 }
 
+struct TerminalTab {
+    session_id: usize,
+    title: String,
+    session: crate::terminal::TerminalSession,
+    pending: String,
+}
+
+fn terminal_tabs_json(tabs: &[TerminalTab], active_id: usize) -> String {
+    let entries: Vec<serde_json::Value> = tabs.iter().map(|tab| {
+        serde_json::json!({
+            "index": tab.session_id,
+            "title": tab.title,
+            "active": tab.session_id == active_id,
+            "closable": tabs.len() > 1,
+        })
+    }).collect();
+    serde_json::to_string(&entries).unwrap_or_else(|_| "[]".to_string())
+}
+
+#[cfg(test)]
+fn terminal_tab_entries(titles: &[String], active: usize) -> String {
+    let entries: Vec<serde_json::Value> = titles.iter().enumerate().map(|(i, title)| {
+        serde_json::json!({
+            "index": i,
+            "title": title,
+            "active": i == active,
+            "closable": titles.len() > 1,
+        })
+    }).collect();
+    serde_json::to_string(&entries).unwrap_or_else(|_| "[]".to_string())
+}
+
+fn char_boundary_at(value: &str, index: usize) -> usize {
+    let mut boundary = index.min(value.len());
+    while boundary > 0 && !value.is_char_boundary(boundary) {
+        boundary -= 1;
+    }
+    boundary
+}
+
+fn append_bounded_buffer(buffer: &mut String, data: &str) {
+    let overflow = buffer.len() + data.len();
+    if overflow <= MAX_TERM_BUFFER {
+        buffer.push_str(data);
+        return;
+    }
+    let drop_at = overflow - MAX_TERM_BUFFER;
+    let existing = buffer.len();
+    if drop_at < existing {
+        let boundary = char_boundary_at(buffer, drop_at);
+        buffer.drain(..boundary);
+        let remaining = MAX_TERM_BUFFER.saturating_sub(buffer.len());
+        if remaining < data.len() {
+            let from = char_boundary_at(data, data.len() - remaining);
+            buffer.push_str(&data[from..]);
+        } else {
+            buffer.push_str(data);
+        }
+    } else {
+        buffer.clear();
+        let from = char_boundary_at(data, drop_at.saturating_sub(existing));
+        buffer.push_str(&data[from..]);
+    }
+    if buffer.len() > MAX_TERM_BUFFER {
+        let boundary = char_boundary_at(buffer, MAX_TERM_BUFFER);
+        buffer.truncate(boundary);
+    }
+}
+
+fn append_terminal_output(tab: &mut TerminalTab, data: &str) {
+    append_bounded_buffer(&mut tab.pending, data);
+}
+
 fn screen_dimensions(width: f64, height: f64, rx: f64, ry: f64) -> (i32, i32) {
     ((width * rx).round() as i32, (height * ry).round() as i32)
 }
@@ -224,6 +299,7 @@ fn serve_abterm(assets: &Path, request: &wry::http::Request<Vec<u8>>) -> wry::ht
             "/xterm.min.css" => ("xterm.min.css", "text/css"),
             "/addon-fit.min.js" => ("addon-fit.min.js", "application/javascript"),
             "/divider.html" => ("divider.html", "text/html"),
+            "/rail.html" => ("rail.html", "text/html"),
             "/toolbar.html" => ("toolbar.html", "text/html"),
             "/newtab.html" => ("newtab.html", "text/html"),
             "/settings.html" => ("settings.html", "text/html"),
@@ -1027,10 +1103,12 @@ fn scroll_into_view_js(text: &str) -> String {
 fn layout_bounds(
     dock: &str,
     term_size: i32,
+    terminal_hidden: bool,
     w: i32,
     h: i32,
     terminal: &wry::WebView,
     divider: &wry::WebView,
+    rail: &wry::WebView,
     model_panel: &wry::WebView,
     model_divider: &wry::WebView,
     model_size: i32,
@@ -1043,14 +1121,18 @@ fn layout_bounds(
     if dock == "left" {
         let max_term = (w * 32 / 100).max(MIN_TERM).min(w - 360);
         let ts = term_size.min(max_term).max(MIN_TERM);
-        let area_x = ts + DIVIDER_W;
+        let area_x = if terminal_hidden { RAIL_W } else { ts + DIVIDER_W };
         let area_w = w - area_x;
         let mh = if model_size <= 0 { 0 } else { model_size.clamp(120, (h - 240).max(120)) };
         let gap = if mh > 0 { DIVIDER_W } else { 0 };
+        terminal.set_visible(!terminal_hidden).ok();
+        divider.set_visible(!terminal_hidden).ok();
+        rail.set_visible(terminal_hidden).ok();
         terminal.set_bounds(rect(0, 0, ts, h - mh - gap)).ok();
-        model_panel.set_visible(mh > 0).ok();
-        model_divider.set_visible(mh > 0).ok();
-        if mh > 0 {
+        rail.set_bounds(rect(0, 0, RAIL_W, h)).ok();
+        model_panel.set_visible(!terminal_hidden && mh > 0).ok();
+        model_divider.set_visible(!terminal_hidden && mh > 0).ok();
+        if mh > 0 && !terminal_hidden {
             model_divider.set_bounds(rect(0, h - mh - gap, ts, DIVIDER_W)).ok();
             model_panel.set_bounds(rect(0, h - mh, ts, mh)).ok();
         }
@@ -1069,14 +1151,19 @@ fn layout_bounds(
     } else {
         let max_term = (h * 40 / 100).max(180).min(h - 300);
         let ts = term_size.min(max_term).max(180);
-        let area_h = h - ts - DIVIDER_W - TAB_H - TOOLBAR_H;
+        let reserved = if terminal_hidden { RAIL_W } else { ts + DIVIDER_W };
+        let area_h = h - reserved - TAB_H - TOOLBAR_H;
         let bottom_w = w;
         let mw = if model_size <= 0 { 0 } else { model_size.clamp(260, (bottom_w - 420).max(260)) };
         let gap = if mw > 0 { DIVIDER_W } else { 0 };
+        terminal.set_visible(!terminal_hidden).ok();
+        divider.set_visible(!terminal_hidden).ok();
+        rail.set_visible(terminal_hidden).ok();
         terminal.set_bounds(rect(0, h - ts, bottom_w - mw - gap, ts)).ok();
-        model_panel.set_visible(mw > 0).ok();
-        model_divider.set_visible(mw > 0).ok();
-        if mw > 0 {
+        rail.set_bounds(rect(0, h - RAIL_W, bottom_w, RAIL_W)).ok();
+        model_panel.set_visible(!terminal_hidden && mw > 0).ok();
+        model_divider.set_visible(!terminal_hidden && mw > 0).ok();
+        if mw > 0 && !terminal_hidden {
             model_divider.set_bounds(rect(bottom_w - mw - gap, h - ts, DIVIDER_W, ts)).ok();
             model_panel.set_bounds(rect(bottom_w - mw, h - ts, mw, ts)).ok();
         }
@@ -1459,13 +1546,12 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
         .build(&event_loop)?;
 
     let (opencode_prog, opencode_args) = terminal_command();
-    let arg_refs: Vec<&str> = opencode_args.iter().map(|s| s.as_str()).collect();
+    let initial_args: Vec<&str> = opencode_args.iter().map(|s| s.as_str()).collect();
     let session = crate::terminal::TerminalSession::spawn(
-        &opencode_prog, &arg_refs, &root, term_proxy,
+        &opencode_prog, &initial_args, &root, term_proxy.clone(), 0,
     )?;
-    let writer = session.writer_handle();
-    let resize_session = session.clone();
     let term_proxy_ipc = event_loop.create_proxy();
+    let term_log_dir = logs.clone();
     let term_dir = root.join("assets").join("terminal");
     let term_assets = term_dir.clone();
     let mut context = WebContext::new(Some(data_dir));
@@ -1479,19 +1565,42 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
         .with_url("http://abterm.localhost/index.html")
         .with_ipc_handler(move |request| {
             if let Ok(msg) = serde_json::from_str::<serde_json::Value>(request.body()) {
+                if matches!(
+                    msg.get("type").and_then(|v| v.as_str()),
+                    Some("terminal_new" | "terminal_switch" | "terminal_close" | "terminal_hide" | "terminal_show")
+                ) {
+                    let line = format!("{}\n", serde_json::json!({
+                        "ts": std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis()).unwrap_or(0),
+                        "received": msg,
+                    }));
+                    let _ = fs::OpenOptions::new().create(true).append(true)
+                        .open(term_log_dir.join("terminal-actions.jsonl"))
+                        .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+                }
                 match msg.get("type").and_then(|v| v.as_str()) {
                     Some("input") => {
                         if let Some(data) = msg.get("data").and_then(|v| v.as_str()) {
-                            if let Ok(mut w) = writer.lock() {
-                                let _ = w.write_all(data.as_bytes());
-                                let _ = w.flush();
-                            }
+                            let _ = term_proxy_ipc.send_event(crate::ipc::UserEvent::TerminalInput {
+                                data: data.to_string(),
+                            });
                         }
                     }
                     Some("resize") => {
                         let cols = msg.get("cols").and_then(|v| v.as_u64()).unwrap_or(100);
                         let rows = msg.get("rows").and_then(|v| v.as_u64()).unwrap_or(24);
-                        resize_session.resize(cols as u16, rows as u16);
+                        let _ = term_proxy_ipc.send_event(crate::ipc::UserEvent::TerminalResize {
+                            cols: cols as u16,
+                            rows: rows as u16,
+                        });
+                    }
+                    Some(kind @ ("terminal_new" | "terminal_switch" | "terminal_close" | "terminal_hide" | "terminal_show")) => {
+                        let index = msg.get("index").and_then(|v| v.as_u64()).map(|v| v as usize);
+                        let action = kind.strip_prefix("terminal_").unwrap_or(kind).to_string();
+                        let _ = term_proxy_ipc.send_event(crate::ipc::UserEvent::TerminalAction {
+                            kind: action, index,
+                        });
                     }
                     Some("ready") => {
                         let _ = term_proxy_ipc.send_event(crate::ipc::UserEvent::TermReady);
@@ -1535,6 +1644,25 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
     // --- divider ---
     let divider_proxy = event_loop.create_proxy();
     let divider_assets = term_dir.clone();
+    let rail_proxy = event_loop.create_proxy();
+    let rail_assets = term_dir.clone();
+    let rail = WebViewBuilder::new_with_web_context(&mut context)
+        .with_bounds(rect(0, 0, RAIL_W, WINDOW_H))
+        .with_custom_protocol("abterm".into(), move |_id, request| {
+            serve_abterm(&rail_assets, &request)
+        })
+        .with_url("http://abterm.localhost/rail.html")
+        .with_ipc_handler(move |request| {
+            if let Ok(msg) = serde_json::from_str::<serde_json::Value>(request.body()) {
+                if msg.get("type").and_then(|v| v.as_str()) == Some("terminal_show") {
+                    let _ = rail_proxy.send_event(crate::ipc::UserEvent::TerminalAction {
+                        kind: "show".to_string(), index: None,
+                    });
+                }
+            }
+        })
+        .build_as_child(&window)?;
+
     let divider = WebViewBuilder::new_with_web_context(&mut context)
         .with_bounds(rect(TERMINAL_W, 0, DIVIDER_W, WINDOW_H))
         .with_custom_protocol("abterm".into(), move |_id, request| {
@@ -1670,8 +1798,8 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
     let mut scale = window.scale_factor();
     let mut origin = window.inner_position()?;
     let mut model_size = 0; // hidden until the user clicks "+ Model"
-    let viewport = layout_bounds("left", TERMINAL_W, WINDOW_W, WINDOW_H,
-        &terminal, &divider, &model_panel, &model_divider, model_size, &toolbar, &tabs, &tab_strip, origin, scale);
+    let viewport = layout_bounds("left", TERMINAL_W, false, WINDOW_W, WINDOW_H,
+        &terminal, &divider, &rail, &model_panel, &model_divider, model_size, &toolbar, &tabs, &tab_strip, origin, scale);
     let mut controller = crate::control::Controller::new(viewport.clone(), logs.join("actions.jsonl"))?;
     let proxy = event_loop.create_proxy();
     std::thread::spawn(move || {
@@ -1709,7 +1837,15 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
     let tab_ipc_template = event_loop.create_proxy();
 
     let mut term_ready = false;
-    let mut pending_output: Vec<String> = Vec::new();
+    let mut terminal_tabs: Vec<TerminalTab> = vec![TerminalTab {
+        session_id: 0,
+        title: "Terminal 1".to_string(),
+        session,
+        pending: String::new(),
+    }];
+    let mut active_term = 0usize;
+    let mut next_term = 2usize;
+    let mut terminal_hidden = false;
     let mut layout_cache = LayoutCache::default();
     let mut dock = "left".to_string();
     let mut term_size = TERMINAL_W;
@@ -1725,7 +1861,9 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                 event: tao::event::WindowEvent::CloseRequested, ..
             } => {
                 stop_observer(&observer_child);
-                session.terminate();
+                for tab in &terminal_tabs {
+                    tab.session.terminate();
+                }
                 *control_flow = ControlFlow::Exit;
                 return;
             }
@@ -1734,15 +1872,15 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                 win_w = (size.width as f64 / scale) as i32;
                 win_h = (size.height as f64 / scale) as i32;
                 layout_cache.dirty = true;
-                controller.set_viewport(layout_bounds(&dock, term_size, win_w, win_h,
-                    &terminal, &divider, &model_panel, &model_divider, model_size, &toolbar, &tabs, &tab_strip, origin, scale));
+                controller.set_viewport(layout_bounds(&dock, term_size, terminal_hidden, win_w, win_h,
+                    &terminal, &divider, &rail, &model_panel, &model_divider, model_size, &toolbar, &tabs, &tab_strip, origin, scale));
                 let _ = terminal.evaluate_script("window.__fit && window.__fit()");
             }
             tao::event::Event::WindowEvent { event: tao::event::WindowEvent::Moved(pos), .. } => {
                 origin = pos;
                 layout_cache.dirty = true;
-                controller.set_viewport(layout_bounds(&dock, term_size, win_w, win_h,
-                    &terminal, &divider, &model_panel, &model_divider, model_size, &toolbar, &tabs, &tab_strip, origin, scale));
+                controller.set_viewport(layout_bounds(&dock, term_size, terminal_hidden, win_w, win_h,
+                    &terminal, &divider, &rail, &model_panel, &model_divider, model_size, &toolbar, &tabs, &tab_strip, origin, scale));
             }
             tao::event::Event::WindowEvent {
                 event: tao::event::WindowEvent::ScaleFactorChanged { scale_factor, new_inner_size }, ..
@@ -1752,23 +1890,128 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                 win_h = (new_inner_size.height as f64 / scale) as i32;
                 origin = window.inner_position().unwrap_or(origin);
                 layout_cache.dirty = true;
-                controller.set_viewport(layout_bounds(&dock, term_size, win_w, win_h,
-                    &terminal, &divider, &model_panel, &model_divider, model_size, &toolbar, &tabs, &tab_strip, origin, scale));
+                controller.set_viewport(layout_bounds(&dock, term_size, terminal_hidden, win_w, win_h,
+                    &terminal, &divider, &rail, &model_panel, &model_divider, model_size, &toolbar, &tabs, &tab_strip, origin, scale));
                 let _ = terminal.evaluate_script("window.__fit && window.__fit()");
             }
             tao::event::Event::UserEvent(ev) => match ev {
-                crate::ipc::UserEvent::TermOutput { data } => {
-                    if !term_ready { pending_output.push(data); return; }
-                    if let Ok(js) = serde_json::to_string(&data) {
-                        let _ = terminal.evaluate_script(&format!("window.__termWrite({js})"));
+                crate::ipc::UserEvent::TermOutput { tab, data } => {
+                    let is_active = tab == active_term;
+                    if let Some(entry) = terminal_tabs.iter_mut().find(|t| t.session_id == tab) {
+                        append_terminal_output(entry, &data);
+                    }
+                    if is_active && term_ready {
+                        if let Some(entry) = terminal_tabs.iter_mut().find(|t| t.session_id == tab) {
+                            let output = std::mem::take(&mut entry.pending);
+                            if let Ok(js) = serde_json::to_string(&output) {
+                                let _ = terminal.evaluate_script(&format!("window.__termWrite({js})"));
+                            }
+                        }
                     }
                 }
                 crate::ipc::UserEvent::TermReady => {
                     term_ready = true;
-                    for chunk in pending_output.drain(..) {
-                        if let Ok(js) = serde_json::to_string(&chunk) {
+                    let _ = terminal.evaluate_script(&format!(
+                        "window.__setTerminalTabs({})", terminal_tabs_json(&terminal_tabs, active_term)));
+                    if let Some(entry) = terminal_tabs.iter_mut().find(|t| t.session_id == active_term) {
+                        let output = std::mem::take(&mut entry.pending);
+                        if let Ok(js) = serde_json::to_string(&output) {
                             let _ = terminal.evaluate_script(&format!("window.__termWrite({js})"));
                         }
+                    }
+                }
+                crate::ipc::UserEvent::TerminalInput { data } => {
+                    if let Some(entry) = terminal_tabs.iter().find(|t| t.session_id == active_term) {
+                        if let Ok(mut w) = entry.session.writer.lock() {
+                            let _ = w.write_all(data.as_bytes());
+                            let _ = w.flush();
+                        }
+                    }
+                }
+                crate::ipc::UserEvent::TerminalResize { cols, rows } => {
+                    if let Some(entry) = terminal_tabs.iter().find(|t| t.session_id == active_term) {
+                        entry.session.resize(cols, rows);
+                    }
+                }
+                crate::ipc::UserEvent::TerminalAction { kind, index } => {
+                    match kind.as_str() {
+                        "new" => {
+                            let next_args: Vec<&str> =
+                                opencode_args.iter().map(|s| s.as_str()).collect();
+                            match crate::terminal::TerminalSession::spawn(
+                                &opencode_prog, &next_args, &root, term_proxy.clone(), next_term,
+                            ) {
+                                Ok(session) => {
+                                    terminal_tabs.push(TerminalTab {
+                                        session_id: next_term,
+                                        title: format!("Terminal {next_term}"),
+                                        session,
+                                        pending: String::new(),
+                                    });
+                                    active_term = next_term;
+                                    next_term += 1;
+                                    let _ = terminal.evaluate_script("window.__termClear && window.__termClear()");
+                                    let js = terminal_tabs_json(&terminal_tabs, active_term);
+                                    let _ = terminal.evaluate_script(&format!("window.__setTerminalTabs({js})"));
+                                    let _ = terminal.evaluate_script("window.__fit && window.__fit()");
+                                    let _ = terminal.evaluate_script("window.focus && window.focus()");
+                                }
+                                Err(e) => {
+                                    let _ = terminal.evaluate_script(&format!(
+                                        "window.__termWrite(JSON.stringify({{error:String({})}}))",
+                                        serde_json::to_string(&format!("could not start terminal: {e}")).unwrap_or_else(|_| "\"terminal error\"".to_string())));
+                                }
+                            }
+                        }
+                        "switch" => {
+                            if let Some(id) = index {
+                                if terminal_tabs.iter().any(|t| t.session_id == id) {
+                                    active_term = id;
+                                    let _ = terminal.evaluate_script("window.__termClear && window.__termClear()");
+                                    if let Some(entry) = terminal_tabs.iter_mut().find(|t| t.session_id == active_term) {
+                                        let output = std::mem::take(&mut entry.pending);
+                                        if let Ok(js) = serde_json::to_string(&output) {
+                                            let _ = terminal.evaluate_script(&format!("window.__termWrite({js})"));
+                                        }
+                                    }
+                                    let js = terminal_tabs_json(&terminal_tabs, active_term);
+                                    let _ = terminal.evaluate_script(&format!("window.__setTerminalTabs({js})"));
+                                    let _ = terminal.evaluate_script("window.__fit && window.__fit()");
+                                }
+                            }
+                        }
+                        "close" => {
+                            if terminal_tabs.len() > 1 {
+                                if let Some(id) = index {
+                                    if let Some(pos) = terminal_tabs.iter().position(|t| t.session_id == id) {
+                                        terminal_tabs[pos].session.terminate();
+                                        terminal_tabs.remove(pos);
+                                        if active_term == id || !terminal_tabs.iter().any(|t| t.session_id == active_term) {
+                                            active_term = terminal_tabs[pos.saturating_sub(1)].session_id;
+                                        }
+                                        let _ = terminal.evaluate_script("window.__termClear && window.__termClear()");
+                                        if let Some(entry) = terminal_tabs.iter_mut().find(|t| t.session_id == active_term) {
+                                            let output = std::mem::take(&mut entry.pending);
+                                            if let Ok(js) = serde_json::to_string(&output) {
+                                                let _ = terminal.evaluate_script(&format!("window.__termWrite({js})"));
+                                            }
+                                        }
+                                        let js = terminal_tabs_json(&terminal_tabs, active_term);
+                                        let _ = terminal.evaluate_script(&format!("window.__setTerminalTabs({js})"));
+                                        let _ = terminal.evaluate_script("window.__fit && window.__fit()");
+                                    }
+                                }
+                            }
+                        }
+                        "hide" | "show" => {
+                            terminal_hidden = kind == "hide";
+                            layout_cache.dirty = true;
+                            controller.set_viewport(layout_bounds(&dock, term_size, terminal_hidden,
+                                win_w, win_h, &terminal, &divider, &rail, &model_panel, &model_divider,
+                                model_size, &toolbar, &tabs, &tab_strip, origin, scale));
+                            let _ = terminal.evaluate_script("window.__fit && window.__fit()");
+                        }
+                        _ => {}
                     }
                 }
                 crate::ipc::UserEvent::Ipc { mut cmd, reply } => {
@@ -1939,8 +2182,8 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                             urls[next] = target.clone();
                         }
                         controller.set_viewport(layout_bounds(
-                            &dock, term_size, win_w, win_h,
-                            &terminal, &divider, &model_panel, &model_divider, model_size, &toolbar, &tabs, &tab_strip, origin, scale,
+                            &dock, term_size, terminal_hidden, win_w, win_h,
+                            &terminal, &divider, &rail, &model_panel, &model_divider, model_size, &toolbar, &tabs, &tab_strip, origin, scale,
                         ));
                         active = activate_tab(next, &tabs, &toolbar, &urls);
                         layout_cache.dirty = true;
@@ -2891,8 +3134,8 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                                     next
                                 }
                             };
-                            controller.set_viewport(layout_bounds(&dock, term_size, win_w, win_h,
-                                &terminal, &divider, &model_panel, &model_divider, model_size,
+                            controller.set_viewport(layout_bounds(&dock, term_size, terminal_hidden, win_w, win_h,
+                                &terminal, &divider, &rail, &model_panel, &model_divider, model_size,
                                 &toolbar, &tabs, &tab_strip, origin, scale));
                             active = activate_tab(next, &tabs, &toolbar, &urls);
                             layout_cache.dirty = true;
@@ -3064,8 +3307,8 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                             }
                         };
-                        controller.set_viewport(layout_bounds(&dock, term_size, win_w, win_h,
-                            &terminal, &divider, &model_panel, &model_divider, model_size,
+                        controller.set_viewport(layout_bounds(&dock, term_size, terminal_hidden, win_w, win_h,
+                            &terminal, &divider, &rail, &model_panel, &model_divider, model_size,
                             &toolbar, &tabs, &tab_strip, origin, scale));
                         active = activate_tab(next, &tabs, &toolbar, &urls);
                         layout_cache.dirty = true;
@@ -3223,8 +3466,8 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                             "window.__setModelVisible && window.__setModelVisible({})",
                             model_size > 0
                         ));
-                        controller.set_viewport(layout_bounds(&dock, term_size, win_w, win_h,
-                            &terminal, &divider, &model_panel, &model_divider, model_size,
+                        controller.set_viewport(layout_bounds(&dock, term_size, terminal_hidden, win_w, win_h,
+                            &terminal, &divider, &rail, &model_panel, &model_divider, model_size,
                             &toolbar, &tabs, &tab_strip, origin, scale));
                         push_model_status(&model_panel, &local_model);
                     }
@@ -3232,8 +3475,8 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         if let Some(delta) = value.and_then(|v| v.parse::<i32>().ok()) {
                             let signed = if dock == "left" { delta } else { -delta };
                             model_size = (model_size + signed).clamp(120, 600);
-                            controller.set_viewport(layout_bounds(&dock, term_size, win_w, win_h,
-                                &terminal, &divider, &model_panel, &model_divider, model_size,
+                            controller.set_viewport(layout_bounds(&dock, term_size, terminal_hidden, win_w, win_h,
+                                &terminal, &divider, &rail, &model_panel, &model_divider, model_size,
                                 &toolbar, &tabs, &tab_strip, origin, scale));
                         }
                     }
@@ -3279,7 +3522,9 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                 crate::ipc::UserEvent::WindowAction { action } => {
                     if action == "close" {
                         stop_observer(&observer_child);
-                        session.terminate();
+                        for tab in &terminal_tabs {
+                            tab.session.terminate();
+                        }
                         *control_flow = ControlFlow::Exit;
                     } else {
                         window_command(&action);
@@ -3409,8 +3654,8 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                     let _ = model_divider.evaluate_script(
                         &format!("window.__setModelDivider && window.__setModelDivider('{dock}')"),
                     );
-                    controller.set_viewport(layout_bounds(&dock, term_size, win_w, win_h,
-                        &terminal, &divider, &model_panel, &model_divider, model_size, &toolbar, &tabs, &tab_strip, origin, scale));
+                    controller.set_viewport(layout_bounds(&dock, term_size, terminal_hidden, win_w, win_h,
+                        &terminal, &divider, &rail, &model_panel, &model_divider, model_size, &toolbar, &tabs, &tab_strip, origin, scale));
                     let _ = terminal.evaluate_script("window.__fit && window.__fit()");
                 }
                 crate::ipc::UserEvent::SplitDelta { delta } => {
@@ -3424,20 +3669,73 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                     let signed = if dock == "left" { delta } else { -delta };
                     term_size = (term_size + signed).clamp(min_size, max_size);
                     layout_cache.dirty = true;
-                    controller.set_viewport(layout_bounds(&dock, term_size, win_w, win_h,
-                        &terminal, &divider, &model_panel, &model_divider, model_size, &toolbar, &tabs, &tab_strip, origin, scale));
+                    controller.set_viewport(layout_bounds(&dock, term_size, terminal_hidden, win_w, win_h,
+                        &terminal, &divider, &rail, &model_panel, &model_divider, model_size, &toolbar, &tabs, &tab_strip, origin, scale));
                     let _ = terminal.evaluate_script("window.__fit && window.__fit()");
                 }
             },
             _ => {}
         }
-        let _ = (&terminal, &divider, &model_panel, &model_divider, &toolbar, &tabs, &tab_strip, &session, &context);
+        let _ = (&terminal, &divider, &rail, &model_panel, &model_divider, &toolbar, &tabs, &tab_strip, &terminal_tabs, &context);
     });
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_base64, files_import_json, navigation_url, safe_image_filename, save_image_js};
+    use super::{
+        append_bounded_buffer, decode_base64, files_import_json, navigation_url,
+        safe_image_filename, save_image_js, terminal_tab_entries, MAX_TERM_BUFFER,
+    };
+
+    #[test]
+    fn terminal_tab_entries_are_indexed_and_mark_active() {
+        let titles = vec!["Terminal 1".to_string(), "Terminal 2".to_string()];
+        let value: serde_json::Value =
+            serde_json::from_str(&terminal_tab_entries(&titles, 1)).unwrap();
+        let entries = value.as_array().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["title"], "Terminal 1");
+        assert_eq!(entries[0]["active"], false);
+        assert_eq!(entries[1]["title"], "Terminal 2");
+        assert_eq!(entries[1]["active"], true);
+        assert_eq!(entries[0]["closable"], true);
+    }
+
+    #[test]
+    fn terminal_output_buffers_are_bounded() {
+        let mut buffer = String::new();
+        append_bounded_buffer(&mut buffer, &"x".repeat(MAX_TERM_BUFFER + 50));
+        assert_eq!(buffer.len(), MAX_TERM_BUFFER);
+        append_bounded_buffer(&mut buffer, "tail");
+        assert!(buffer.ends_with("tail"));
+        assert_eq!(buffer.len(), MAX_TERM_BUFFER);
+    }
+
+    #[test]
+    fn terminal_output_buffers_truncate_on_char_boundaries() {
+        let mut buffer = "é".repeat(MAX_TERM_BUFFER / 2);
+        append_bounded_buffer(&mut buffer, &"é".repeat(MAX_TERM_BUFFER));
+        assert!(buffer.is_char_boundary(buffer.len()));
+        assert!(buffer.len() <= MAX_TERM_BUFFER);
+        assert!(buffer.chars().all(|c| c == 'é'));
+    }
+
+    #[test]
+    fn terminal_ui_markup_includes_tabs_rail_and_clear_hook() {
+        let html = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/terminal/index.html"),
+        ).unwrap();
+        assert!(html.contains("id=\"termTabs\""));
+        assert!(html.contains("window.__setTerminalTabs"));
+        assert!(html.contains("terminal_new"));
+        assert!(html.contains("terminal_hide"));
+        assert!(html.contains("window.__termClear"));
+
+        let rail = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/terminal/rail.html"),
+        ).unwrap();
+        assert!(rail.contains("terminal_show"));
+    }
 
     #[test]
     fn base64_decodes_png_header() {
