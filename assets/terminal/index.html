@@ -98,8 +98,22 @@
   #updateActions button.ghost { color: var(--text-2); background: transparent; }
   @media (prefers-reduced-motion: reduce) { #updateOverlay, #updateCard { transition: none !important; } }
 
+  #termTabs {
+    position: absolute; top: 40px; left: 0; right: 0; height: 34px;
+    display: flex; align-items: center; gap: 6px; padding: 0 var(--space-2);
+    background: var(--surface); border-bottom: 1px solid var(--line); overflow-x: auto;
+  }
+  #termTabs .t {
+    min-height: 24px; padding: 0 10px; border-radius: var(--pill);
+    background: transparent; color: var(--muted); border: 1px solid transparent;
+    font-size: 11px; white-space: nowrap; flex: none;
+  }
+  #termTabs .t:hover { color: var(--text); background: var(--surface-hover); }
+  #termTabs .t.active { color: var(--accent-hover); background: var(--accent-soft); border-color: rgba(10,132,255,.4); }
+  #termTabs .x { min-width: 24px; padding: 0 6px; }
+  #termTabs .new, #termTabs .hide { color: var(--accent-hover); }
   #term {
-    position: absolute; top: 40px; left: 0; right: 0; bottom: 0;
+    position: absolute; top: 74px; left: 0; right: 0; bottom: 0;
     padding: 10px 8px 6px;
     background:
       radial-gradient(120% 60% at 0% 0%, rgba(48,209,88,0.035), transparent 60%),
@@ -130,6 +144,7 @@
   <button id="settingsToggle" aria-label="Open saved links settings">Settings</button>
   <button id="dock" aria-label="Toggle terminal dock position">Dock: Left</button>
 </div>
+<div id="termTabs" role="tablist" aria-label="OpenCode terminals"></div>
 <div id="term"></div>
 <div id="updateOverlay" role="dialog" aria-modal="true" aria-labelledby="updateTitle">
   <div id="updateCard">
@@ -209,6 +224,40 @@
       chooseUpdate('close');
     }
   });
+  var termTabsEl = document.getElementById('termTabs');
+  window.__setTerminalTabs = function (items) {
+    termTabsEl.textContent = '';
+    (items || []).forEach(function (item) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 't' + (item.active ? ' active' : '');
+      b.textContent = item.title;
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-selected', item.active ? 'true' : 'false');
+      b.setAttribute('aria-label', 'Switch to ' + item.title);
+      b.addEventListener('click', function () { send({ type: 'terminal_switch', index: item.index }); });
+      termTabsEl.appendChild(b);
+      if (item.closable) {
+        var x = document.createElement('button');
+        x.type = 'button';
+        x.className = 't x';
+        x.textContent = '×';
+        x.setAttribute('aria-label', 'Close ' + item.title);
+        x.addEventListener('click', function () { send({ type: 'terminal_close', index: item.index }); });
+        termTabsEl.appendChild(x);
+      }
+    });
+    var add = document.createElement('button');
+    add.type = 'button'; add.className = 't new'; add.textContent = '+ Terminal';
+    add.setAttribute('aria-label', 'New terminal');
+    add.addEventListener('click', function () { send({ type: 'terminal_new' }); });
+    termTabsEl.appendChild(add);
+    var hide = document.createElement('button');
+    hide.type = 'button'; hide.className = 't hide'; hide.textContent = 'Hide';
+    hide.setAttribute('aria-label', 'Hide terminal panel');
+    hide.addEventListener('click', function () { send({ type: 'terminal_hide' }); });
+    termTabsEl.appendChild(hide);
+  };
   window.onerror = function (m) { send({ type: 'jserror', message: String(m) }); };
 </script>
 <script src="xterm.min.js"></script>
@@ -241,6 +290,10 @@
   sendSize();
   send({ type: 'ready' });
   window.__termWrite = function (data) { term.write(data); };
+  window.__termClear = function () {
+    term.reset();
+    term.clear();
+  };
 </script>
 </body>
 </html>

@@ -40,6 +40,7 @@ impl TerminalSession {
         args: &[&str],
         cwd: &PathBuf,
         proxy: EventLoopProxy<UserEvent>,
+        tab: usize,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let system = native_pty_system();
         let pair = system.openpty(PtySize {
@@ -72,13 +73,13 @@ impl TerminalSession {
                         match String::from_utf8(pending.clone()) {
                             Ok(data) => {
                                 pending.clear();
-                                let _ = proxy.send_event(UserEvent::TermOutput { data });
+                                let _ = proxy.send_event(UserEvent::TermOutput { tab, data });
                             }
                             Err(e) => {
                                 let valid = e.utf8_error().valid_up_to();
                                 let data = String::from_utf8_lossy(&pending[..valid]).into_owned();
                                 if !data.is_empty() {
-                                    let _ = proxy.send_event(UserEvent::TermOutput { data });
+                                    let _ = proxy.send_event(UserEvent::TermOutput { tab, data });
                                 }
                                 pending.drain(..valid);
                                 if pending.len() > 3 { pending.clear(); }
@@ -90,7 +91,7 @@ impl TerminalSession {
             }
             if !pending.is_empty() {
                 let data = String::from_utf8_lossy(&pending).into_owned();
-                let _ = proxy.send_event(UserEvent::TermOutput { data });
+                let _ = proxy.send_event(UserEvent::TermOutput { tab, data });
             }
         });
 
@@ -114,7 +115,4 @@ impl TerminalSession {
         }
     }
 
-    pub fn writer_handle(&self) -> TerminalWriter {
-        self.writer.clone()
-    }
 }
