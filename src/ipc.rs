@@ -50,6 +50,8 @@ pub enum UserEvent {
     UpdateChecked { result: Result<Option<crate::updater::ReleaseInfo>, String> },
     /// Download/install preparation failed.
     UpdateFailed { message: String },
+    /// User choice from the in-app update dialog: install, later, skip, or close.
+    UpdateChoice { choice: String },
     /// Page DOM changed; cached layout is stale.
     LayoutDirty,
     /// Functional macOS-style window control.

@@ -174,18 +174,8 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn message_box(text: &str, caption: &str, flags: u32) -> i32 {
-    use windows_sys::Win32::Foundation::HWND;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, MessageBoxW};
-    unsafe {
-        let owner: HWND = FindWindowW(std::ptr::null(), wide(crate::control::WINDOW_TITLE).as_ptr());
-        MessageBoxW(
-            owner,
-            wide(text).as_ptr(),
-            wide(caption).as_ptr(),
-            flags,
-        )
-    }
+fn valid_update_choice(value: &str) -> bool {
+    matches!(value, "install" | "later" | "skip" | "close")
 }
 
 fn window_command(action: &str) {
@@ -1519,6 +1509,14 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                     Some("update_check") => {
                         let _ = term_proxy_ipc.send_event(crate::ipc::UserEvent::UpdateCheck);
                     }
+                    Some("update_action") => {
+                        let choice = msg.get("value").and_then(|v| v.as_str()).unwrap_or("");
+                        if valid_update_choice(choice) {
+                            let _ = term_proxy_ipc.send_event(crate::ipc::UserEvent::UpdateChoice {
+                                choice: choice.to_string(),
+                            });
+                        }
+                    }
                     Some("window_action") => {
                         if let Some(action) = msg.get("action").and_then(|v| v.as_str()) {
                             let _ = term_proxy_ipc.send_event(crate::ipc::UserEvent::WindowAction {
@@ -1683,6 +1681,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut active = 0usize;
     let mut files_open = vec![false; tabs.len()];
+    let mut pending_update: Option<crate::updater::ReleaseInfo> = None;
     // Temporary hidden WebViews that perform agent-requested downloads; kept
     // alive until the download completes or the app exits.
     let mut download_views: Vec<wry::WebView> = Vec::new();
@@ -3295,58 +3294,66 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                     });
                 }
                 crate::ipc::UserEvent::UpdateChecked { result } => {
-                    use windows_sys::Win32::UI::WindowsAndMessaging::{
-                        MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK,
-                        MB_SETFOREGROUND, MB_TOPMOST, MB_YESNOCANCEL,
+                    let show = |payload: serde_json::Value| {
+                        if let Ok(js) = serde_json::to_string(&payload) {
+                            let _ = terminal.evaluate_script(
+                                &format!("window.__showUpdateDialog && window.__showUpdateDialog({js})"));
+                        }
                     };
                     match result {
                         Err(msg) => {
-                            let short: String = msg.chars().take(70).collect();
+                            let short: String = msg.chars().take(100).collect();
                             if let Ok(js) = serde_json::to_string(&format!("Check failed: {short}")) {
                                 let _ = terminal.evaluate_script(
                                     &format!("window.__setUpdateStatus({js})"));
                             }
-                            message_box(
-                                &format!("Could not check for updates.\n\n{msg}"),
-                                "Agent Browser",
-                                MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST,
-                            );
+                            show(serde_json::json!({
+                                "title": "Could not check for updates",
+                                "message": msg,
+                                "actions": [{ "label": "Close", "action": "close" }],
+                            }));
                         }
                         Ok(None) => {
                             let _ = terminal.evaluate_script("window.__setUpdateStatus('Up to date')");
-                            message_box(
-                                "You are running the latest version.",
-                                "Agent Browser",
-                                MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST,
-                            );
+                            show(serde_json::json!({
+                                "title": "You are up to date",
+                                "message": "You are running the latest Agent Browser version.",
+                                "actions": [{ "label": "Close", "action": "close", "primary": true }],
+                            }));
                         }
                         Ok(Some(info)) => {
                             if let Ok(js) = serde_json::to_string(&format!("Update {} available", info.version)) {
                                 let _ = terminal.evaluate_script(&format!("window.__setUpdateStatus({js})"));
                             }
                             if crate::updater::is_skipped(&root, &info.tag) {
-                                message_box(
-                                    &format!("Update {} is available, but it was skipped.", info.version),
-                                    "Agent Browser",
-                                    MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST,
-                                );
+                                show(serde_json::json!({
+                                    "title": "Update skipped",
+                                    "message": format!("Update {} is available but was skipped. You can check again any time.", info.version),
+                                    "actions": [{ "label": "Close", "action": "close", "primary": true }],
+                                }));
                                 return;
                             }
+                            pending_update = Some(info.clone());
                             let notes: String = info.notes.chars().take(600).collect();
-                            let answer = message_box(
-                                &format!(
-                                    "Agent Browser {} is available.\n\n{}\n\nYes = update now\nNo = remind me later\nCancel = skip this version",
-                                    info.version, notes
-                                ),
-                                "Agent Browser update",
-                                MB_YESNOCANCEL | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST,
-                            );
-                            if answer == 2 {
-                                crate::updater::skip(&root, &info.tag);
-                            } else if answer == 6 {
+                            show(serde_json::json!({
+                                "title": format!("Agent Browser {} is available", info.version),
+                                "version": info.version,
+                                "notes": notes,
+                                "actions": [
+                                    { "label": "Update now", "action": "install", "primary": true },
+                                    { "label": "Remind me later", "action": "later" },
+                                    { "label": "Skip this version", "action": "skip" },
+                                ],
+                            }));
+                        }
+                    }
+                }
+                crate::ipc::UserEvent::UpdateChoice { choice } => {
+                    match choice.as_str() {
+                        "install" => {
+                            if let Some(release) = pending_update.take() {
                                 let p = ui_proxy.clone();
                                 let app_root = root.clone();
-                                let release = info.clone();
                                 let _ = terminal.evaluate_script(
                                     "window.__setUpdateStatus('Downloading update…')");
                                 // Do NOT exit here: the updater script owns shutdown
@@ -3385,15 +3392,34 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                                 });
                             }
                         }
+                        "later" => {
+                            pending_update = None;
+                            let _ = terminal.evaluate_script("window.__setUpdateStatus('Update available')");
+                        }
+                        "close" => {
+                            pending_update = None;
+                        }
+                        "skip" => {
+                            if let Some(release) = pending_update.take() {
+                                crate::updater::skip(&root, &release.tag);
+                            }
+                            let _ = terminal.evaluate_script("window.__setUpdateStatus('Update skipped')");
+                        }
+                        _ => {}
                     }
                 }
                 crate::ipc::UserEvent::UpdateFailed { message } => {
-                    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK};
-                    message_box(
-                        &format!("Update failed.\n\n{message}"),
-                        "Agent Browser",
-                        MB_OK | MB_ICONERROR,
-                    );
+                    let show = |payload: serde_json::Value| {
+                        if let Ok(js) = serde_json::to_string(&payload) {
+                            let _ = terminal.evaluate_script(
+                                &format!("window.__showUpdateDialog && window.__showUpdateDialog({js})"));
+                        }
+                    };
+                    show(serde_json::json!({
+                        "title": "Update failed",
+                        "message": message,
+                        "actions": [{ "label": "Close", "action": "close", "primary": true }],
+                    }));
                 }
                 crate::ipc::UserEvent::TabsReady => {
                     refresh_tabs(&tab_strip, &titles, &urls, active, &closed);
@@ -3437,7 +3463,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_base64, files_import_json, navigation_url, safe_image_filename, save_image_js};
+    use super::{decode_base64, files_import_json, navigation_url, safe_image_filename, save_image_js, valid_update_choice};
 
     #[test]
     fn base64_decodes_png_header() {
@@ -3454,6 +3480,29 @@ mod tests {
         assert_eq!(safe_image_filename(".."), "image.png");
         assert_eq!(safe_image_filename(""), "image.png");
         assert_eq!(safe_image_filename("my photo?v=2.png"), "my_photo_v_2.png");
+    }
+
+    #[test]
+    fn update_dialog_choices_are_restricted() {
+        assert!(valid_update_choice("install"));
+        assert!(valid_update_choice("later"));
+        assert!(valid_update_choice("skip"));
+        assert!(valid_update_choice("close"));
+        assert!(!valid_update_choice("javascript:alert(1)"));
+        assert!(!valid_update_choice(""));
+    }
+
+    #[test]
+    fn update_dialog_markup_uses_theme_tokens() {
+        let html = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/terminal/index.html"),
+        ).unwrap();
+        assert!(html.contains("id=\"updateOverlay\""));
+        assert!(html.contains("role=\"dialog\""));
+        assert!(html.contains("var(--surface-solid)"));
+        assert!(html.contains("window.__showUpdateDialog"));
+        assert!(html.contains("update_action"));
+        assert!(html.contains("prefers-reduced-motion"));
     }
 
     #[test]
