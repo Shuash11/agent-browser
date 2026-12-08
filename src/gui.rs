@@ -96,15 +96,53 @@ fn project_dir() -> PathBuf {
 /// Give the process its own taskbar identity and load assets/app.ico as the
 /// window icon. Without an explicit AppUserModelID Windows may group the
 /// window under the launcher (powershell.exe) and show a generic icon.
-fn apply_app_identity() {
+///
+/// Returns the identity that was applied, so it can be verified.
+fn apply_app_identity() -> Option<String> {
     #[cfg(target_os = "windows")]
     {
-        use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+        use windows_sys::Win32::UI::Shell::{
+            GetCurrentProcessExplicitAppUserModelID, SetCurrentProcessExplicitAppUserModelID,
+        };
         const AUMID: &str = "Shuash11.AgentBrowser";
         let wide_aumid: Vec<u16> = AUMID.encode_utf16().chain(std::iter::once(0)).collect();
         unsafe {
-            SetCurrentProcessExplicitAppUserModelID(wide_aumid.as_ptr());
+            // S_OK is 0. Any other result means the identity was refused.
+            if SetCurrentProcessExplicitAppUserModelID(wide_aumid.as_ptr()) != 0 {
+                return None;
+            }
         }
+
+        // Read the identity back, so the value is proven rather than assumed.
+        // The API hands back a pointer to a NUL-terminated wide string that
+        // the caller must free.
+        let mut app_id: *mut u16 = std::ptr::null_mut();
+        unsafe {
+            if GetCurrentProcessExplicitAppUserModelID(&mut app_id) != 0 {
+                return None;
+            }
+        }
+        if app_id.is_null() {
+            return None;
+        }
+        let text = unsafe {
+            let mut length = 0usize;
+            while *app_id.add(length) != 0 {
+                length += 1;
+            }
+            let owned = std::slice::from_raw_parts(app_id, length).to_vec();
+            windows_sys::Win32::System::Com::CoTaskMemFree(app_id as *const std::ffi::c_void);
+            String::from_utf16_lossy(&owned)
+        };
+        if text.is_empty() {
+            None
+        } else {
+            Some(text)
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
     }
 }
 
@@ -113,10 +151,25 @@ fn apply_app_identity() {
 /// the system default icon.
 fn load_app_icon() -> Option<tao::window::Icon> {
     let path = project_dir().join("assets").join("app.ico");
-    let img = image::io::Reader::open(&path).ok()?.with_guessed_format().ok()?.decode().ok()?;
+    let (rgba, w, h) = decode_icon_rgba(&path)?;
+    tao::window::Icon::from_rgba(rgba, w, h).ok()
+}
+
+/// Decode an icon file into raw RGBA pixels and its dimensions.
+///
+/// The format is guessed from the file contents rather than the extension, so
+/// the multi-size assets/app.ico is decoded by its real ICO header. Returns
+/// None when the file cannot be read or decoded.
+fn decode_icon_rgba(path: &Path) -> Option<(Vec<u8>, u32, u32)> {
+    let img = image::io::Reader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()?;
     let rgba = img.to_rgba8();
     let (w, h) = rgba.dimensions();
-    tao::window::Icon::from_rgba(rgba.into_raw(), w, h).ok()
+    Some((rgba.into_raw(), w, h))
 }
 
 fn agent_cursor_js(fx: f64, fy: f64) -> String {
@@ -3827,11 +3880,50 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        append_bounded_buffer, decode_base64, files_import_json, navigation_url,
-        safe_image_filename, save_image_js, set_visual_observer_interpreter,
-        terminal_tab_entries, terminal_view_calls, valid_update_choice,
-        write_global_mcp, MAX_TERM_BUFFER,
+        append_bounded_buffer, apply_app_identity, decode_base64, decode_icon_rgba,
+        files_import_json, navigation_url, safe_image_filename, save_image_js,
+        set_visual_observer_interpreter, terminal_tab_entries, terminal_view_calls,
+        valid_update_choice, write_global_mcp, MAX_TERM_BUFFER,
     };
+
+    /// The process must claim an explicit identity, otherwise Windows groups
+    /// the window under the launcher process and shows a generic taskbar icon.
+    #[test]
+    fn the_process_claims_an_explicit_app_user_model_id() {
+        #[cfg(target_os = "windows")]
+        {
+            let identity = apply_app_identity()
+                .expect("the process should be able to set an explicit AppUserModelID");
+            assert_eq!(
+                identity, "Shuash11.AgentBrowser",
+                "the process claimed the wrong identity"
+            );
+        }
+    }
+
+    /// The real icon must decode, or the app silently falls back to the
+    /// system default and the taskbar shows a generic icon again.
+    #[test]
+    fn the_bundled_app_icon_decodes_to_rgba() {
+        let icon = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("assets")
+            .join("app.ico");
+        assert!(icon.is_file(), "assets/app.ico is missing at {}", icon.display());
+
+        let (rgba, w, h) = decode_icon_rgba(&icon)
+            .unwrap_or_else(|| panic!("assets/app.ico did not decode at {}", icon.display()));
+
+        assert!(w > 0 && h > 0, "the icon decoded to {w}x{h}");
+        assert_eq!(
+            rgba.len(),
+            (w as usize) * (h as usize) * 4,
+            "the RGBA buffer does not match the reported dimensions"
+        );
+        assert!(
+            rgba.chunks(4).any(|px| px[3] != 0),
+            "the icon decoded to a fully transparent image"
+        );
+    }
 
     /// Build a fake install tree and return it plus the global config path.
     fn fake_install(tag: &str, with_python: bool) -> (std::path::PathBuf, std::path::PathBuf) {

@@ -9,3 +9,12 @@
 /installer/cache/
 /installer/test-install*/
 *.log
+
+# The Visual Observer keeps its consent record, API token and database in
+# visual-observer/data/. The API token authorises every call to the local
+# observer service, so it must never be committed.
+/visual-observer/data/
+
+# Python bytecode from the observer and its tooling.
+__pycache__/
+*.py[cod]

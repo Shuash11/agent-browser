@@ -201,16 +201,75 @@ configuration and the installer, so delegation would have added integration cost
 
 ### Known limitations / not done
 
-- **No version bump, commit, push, tag or release.** The user did not authorize release work, so `Cargo.toml` still
-  reads 0.6.11 and nothing is published.
-- **The installer `.exe` was not produced here.** NSIS is a release-CI step; staging, the bundle probe and the
-  staged-install smoke test were run locally instead, and `File /r "staging\*.*"` in `agent-browser.nsi` picks up the
-  new `runtime/` tree without a change to that script.
-- The website still advertises the shipped **0.6.11 / 28 MB** download on the homepage; that number describes the
-  currently published installer, not this unreleased build. The docs page states the next installer's ~130 MB.
-- The staged-install smoke test's *global* config check reflects the user's pre-existing 0.6.11 install, which the app
-  deliberately prefers over the test tree; the bundled-interpreter behaviour for that file is proven by the Rust unit
-  tests instead.
+- ~~**No version bump, commit, push, tag or release.**~~ **Superseded:** the user authorized a bump and push
+  and confirmed **0.7.0 / full release**. The release manager committed the work, merged `origin/main`, bumped
+  `Cargo.toml` and `Cargo.lock` to 0.7.0, fast-forwarded `main`, tagged `v0.7.0`, and the tag-triggered CI
+  published `AgentBrowser-Setup-0.7.0.exe` (54,718,046 bytes,
+  SHA-256 `7D3F34283175B52E5DDD498F21B8304D83ED87D8416A4A0E7CF2CB301F4CB546`). Both the CI run and the
+  release run concluded **success**.
+- ~~**The installer `.exe` was not produced here.**~~ **Superseded:** it was produced by the release CI, and
+  the Lead then installed that exact published binary into a throwaway directory and verified the whole
+  package end to end — **18/18 passed** (`ab-pkg/smoke-published-install.py`): the app runs from the install
+  directory, the observer service runs on the **bundled** interpreter and answers on its port (HTTP 401 = up
+  and enforcing auth), the observer MCP lists 18 tools and reaches the live service
+  (`observer_status: monitoring`), the installed `opencode.jsonc` points at the bundled interpreter and stays
+  valid JSON, the browser MCP answers `initialize`, the llama.cpp archive matches its recorded SHA-256, and
+  the installed tree is 127.6 MB.
+- The website now points at the **GitHub release asset** rather than hosting the installer itself, because
+  the Vercel project runs on the Hobby plan with a 100 MB static-upload limit and large binaries in the
+  repository also risked serving a build that differed from the published one.
+
+## Feature: window identity, saved-links banner, and secret hygiene (2026-12-09)
+
+### Why this work exists
+
+The **0.7.0 release shipped** (`v0.7.0`, tag commit `3f5e521`). After it went out, the Lead audited the
+repository and the published release and found three real defects that the release did not contain:
+
+1. **The window showed a generic icon.** The taskbar and Alt+Tab list showed a placeholder instead of the
+   app's own logo. The cause was that the process never claimed an explicit Windows identity, so Windows
+   grouped the window under whatever process launched it.
+2. **The saved-links confirmation silently did nothing.** `src/gui.rs` calls `window.__setSaveBanner(...)`
+   when a link is stored, but `assets/terminal/settings.html` never defined that function. The call was
+   guarded, so nothing threw — the confirmation just never appeared.
+3. **The observer's API token directory was committable.** The Visual Observer writes its consent record,
+   API token and database to `visual-observer/data/`. The repository's `.gitignore` covered `/data/` at the
+   root but not that path, so a token could have been committed by accident. (`installer/stage.ps1` already
+   excluded these files from the staged tree, so the shipped installer was never affected.)
+
+### Changes
+
+| Path | Change |
+|---|---|
+| `src/gui.rs` | `apply_app_identity()` now checks the HRESULT and reads the identity back so it can be proven; the icon decode moved into `decode_icon_rgba` so it is testable; two unit tests added |
+| `Cargo.toml` | `windows-sys` gains `Win32_System_Com` (needed to free the identity string the shell allocates) |
+| `.gitignore` | ignore `/visual-observer/data/` and Python bytecode |
+
+The window identity and the window icon were already present in the cherry-picked commit `eb836d2`; this
+change makes them verifiable and adds the secret-hygiene fix.
+
+### Verification
+
+| Check | How | Result |
+|---|---|---|
+| Unit tests | `cargo test --locked` | **67 passed, 0 failed** (was 65; two new) |
+| Release build | `cargo build --release --locked` | exit 0, **no warnings** |
+| The icon decodes | `the_bundled_app_icon_decodes_to_rgba` | the real `assets/app.ico` decodes to RGBA pixels matching its reported dimensions, and is not fully transparent |
+| The identity is claimed | `the_process_claims_an_explicit_app_user_model_id` | the process reads back `Shuash11.AgentBrowser` from Windows |
+| The icon really shows | `ab-term-repro/capture-window-printwindow.py` on the built binary | the title bar shows the app's blue-ring icon |
+| **The fix is real** | the same capture against a binary built from `origin/main` | the pre-fix build shows a **generic green/white placeholder**; the fixed build shows the app icon — the two are visually distinct |
+| The banner appears | `ab-term-repro/verify-save-banner.mjs` against the real `settings.html` | **8/8 passed**: the function exists, the banner is hidden at first, appears with the confirmation text on a successful save, switches to the error state on a failure, and hides again on an empty message |
+| **The test discriminates** | the same driver against `origin/main`'s `settings.html` | **0/8 passed** — so the 8/8 above is meaningful, not vacuous |
+| The token dir is ignored | `git check-ignore -v` | `visual-observer/data/api-token.txt`, `consent.json`, `observer.db` and `__pycache__/*.pyc` are all ignored; nothing under that path is tracked |
+
+### Known limitations
+
+- The identity and icon are set **once, at startup**. If Windows ever refuses the identity, the app still
+  runs with the system default icon rather than failing.
+- The icon is loaded from `assets/app.ico` beside the executable. If that file is missing the app falls back
+  to the system default, exactly as before.
+
+---
 
 ## Earlier status (2026-11-23)
 Implemented and verified: cargo test 4/4; cargo build --release; MCP handshake with 9 tools; end-to-end click changed fixture status to BUTTON A CLICKED; typing produced HELLO in the text field; password-field click refused; viewport-only screenshots; JSONL action log. Registered in `opencode.jsonc` as `agent-browser` (restart OpenCode to load). Inline-image tool results were attempted and rejected by rmcp's `#[tool]` return-type constraints; the working String-returning tools were restored. Known limitations: no true live video stream — the agent sees discrete screenshots on demand; no navigate/create-tab tool by design.
