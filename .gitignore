@@ -6,5 +6,6 @@
 /analysis*.png
 /installer/staging/
 /installer/output/
+/installer/cache/
 /installer/test-install*/
 *.log

@@ -4,6 +4,21 @@ A local Windows desktop app with an **embedded OpenCode terminal** (xterm.js + C
 
 The installer includes the Visual Observer snapshot in `visual-observer/`. Its canonical source is maintained in the adjacent `tools/visual-observer` project. Source maintainers should run `installer/sync-visual-observer.ps1` before preparing a release; the release workflow packages that checked-in snapshot without requiring access to the private source repository.
 
+## What the installer ships, and what it does not
+
+**Ships, ready to use:**
+
+- The **agent-browser MCP server** — the app itself, exposed over MCP over stdio.
+- The **Visual Observer MCP server**, together with a **private Python runtime** and its dependencies under `runtime/python/`. It works on a machine that has never had Python installed; nothing is added to the machine-wide PATH or registry.
+- The **llama.cpp runtime** for the optional local model, so a `.gguf` you supply works without a separate download.
+
+**Does not ship:**
+
+- The **agent harness** (OpenCode) and **LLM model weights**. The harness is the part you choose and install, so Agent Browser is not tied to one vendor; OpenCode is the harness this app is built and tested against. Install it once with `npm install -g opencode-ai` (see https://opencode.ai/docs), and the `opencode-harness` command in the terminal reports clearly when it is missing.
+- Your accounts. You sign in to sites yourself; the app never stores credentials.
+
+Every bundled third-party artifact is pinned to an exact version and verified by SHA-256 at build time (`installer/bundle-manifest.json`), and the notices for them are in `THIRD-PARTY-NOTICES.md` in the installed folder.
+
 ## Shared files drawer
 
 Click **Files** in the terminal header to open a drawer over the right page panel. It lists `%USERPROFILE%\Agent Browser\shared`, previews UTF-8 text files in-app, and accepts dragged text files (max 2 MB) — no external app, popup, or new tab. The agent uses the `browser_shared_*` MCP tools on the same sandboxed folder; paths outside it are refused, and `browser_files {open:true}` shows or hides the drawer for the user.

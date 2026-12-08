@@ -130,5 +130,87 @@ Risks and mitigations:
 - Agent bypassing read-only by clicking Save on the Settings tab → closed by work package 5.
 - Privacy: no password/cookie fields exist anywhere in the feature; label + URL only; page-text tools never expose input values (existing behavior).
 
+## Feature: installer ships the full package + "+ Terminal" focus fix (2026-12-08)
+
+User request: the `.exe` installer must ship the full package so a new user gets a working setup with no manual
+configuration; the "+ Terminal" button must not corrupt UI state; the website must document agent harnesses.
+Bundle scope confirmed by the user: **MCP servers and their models only — the agent harness (OpenCode) and LLM
+weights are deliberately NOT bundled.**
+
+### Requirements and decisions
+
+| # | Requirement | Decision |
+|---|---|---|
+| R1 | Installer ships every MCP server so the app works out of the box | Bundle the `agent-browser` MCP server (the app), the `visual-observer` MCP server, and a private CPython 3.13.9 runtime + pinned wheels |
+| R2 | "the models only we dont bundle the opencode with it" | OpenCode stays user-installed; no LLM weights ship. The llama.cpp runtime is kept (user supplies the `.gguf`) |
+| R3 | Users must not face difficult setup/configuration | The observer runs on the bundled interpreter; the terminal puts it on PATH; `opencode-harness.cmd` explains exactly how to install the harness if missing |
+| R4 | "+ Terminal" must not corrupt UI state or switch to typing mode | Fix the focus loss at its root; keep the tab strip non-textual |
+| R5 | Website must explain agent harnesses and which are available | Dedicated docs section + homepage section, with a harness table verified against each project's own docs |
+
+### Technical decisions
+
+- **Private Python runtime.** The user chose "Bundle private Python runtime". CPython 3.13.9 embeddable (amd64) plus
+  numpy 2.5.5, Pillow 13.0.0, pywin32 312, uiautomation 2.0.29, comtypes 1.5.0. Every artifact is pinned to an exact
+  version and verified by SHA-256 at build time (`installer/bundle-manifest.json`), with licences recorded in
+  `THIRD-PARTY-NOTICES.md` in the installed folder.
+- **Bundled runtime discovery** lives in a new `src/runtime.rs` (`BundledRuntime`): it resolves
+  `runtime/python/python.exe` next to the executable, falls back to the system `python` for development checkouts,
+  and supplies the `PATH` entry for terminals opened by the app.
+- **Embeddable-Python gotcha.** A `python313._pth` file disables the script directory and `PYTHONPATH`, so the
+  observer's `observer` package was unimportable. Fixed by writing `Lib/site-packages/agent-browser-observer.pth`,
+  which appends the package's parent folder relative to the interpreter, so the install folder can be moved anywhere.
+- **JSONC path escaping.** The interpreter path is written with `serde_json::to_string`, so a Windows path keeps its
+  backslashes without breaking the config.
+- **Terminal focus root cause.** Rebuilding the tab strip removes the button the user just pressed, which drops DOM
+  focus onto `<body>`: keystrokes go nowhere and a text I-beam appears over the strip. Fix = per-tab scrollback plus
+  `window.__termFocus()` as the last repaint call, and `user-select: none` on the tab strip.
+- **Installer scripts stay ASCII.** Windows PowerShell 5.1 parses `.ps1` as ANSI; a non-ASCII em dash broke a string
+  literal. All installer scripts are now ASCII-only.
+
+### Work packages (Lead-implemented, direct — tightly coupled GUI/MCP/packaging surface)
+
+1. Terminal focus fix: `src/gui.rs` (`terminal_view_calls`, `repaint_terminal`, per-tab `scrollback`) +
+   `assets/terminal/index.html` (`__termFocus`, `user-select: none`).
+2. Bundled runtime: `src/runtime.rs`, `src/main.rs`, `src/gui.rs` (observer spawn, MCP config rewrite, terminal PATH),
+   `src/terminal.rs` (`TerminalEnv`).
+3. Packaging: `installer/bundle-manifest.json`, `installer/fetch-bundle.ps1`, `installer/stage.ps1`,
+   `.github/workflows/release.yml`, `.gitignore`, `README.md`, `opencode-harness.cmd`.
+
+### Delegation ledger
+
+| Task | Specialist | Mode | Session ID | Scope | State | Result | Integration |
+|---|---|---|---|---|---|---|---|
+| (none) | — | Direct (Lead) | — | Terminal fix, bundled runtime, packaging, docs strings | Integrated | Verified below | In-tree, uncommitted |
+
+No background assignments were made: the work was a single tightly-coupled change set across the GUI, the MCP
+configuration and the installer, so delegation would have added integration cost without parallel value.
+
+### Verification (actual commands and observed results, final tree)
+
+| Check | Command | Result |
+|---|---|---|
+| Unit/integration tests | `cargo test --locked` | **65 passed, 0 failed**; 1 pre-existing warning (`PathParams` never constructed) |
+| Release build | `cargo build --release --locked` | exit 0, same single pre-existing warning |
+| Bundle fetch + hash check | `installer/fetch-bundle.ps1` then `-VerifyOnly` | 6/6 artifacts verified against pinned SHA-256 |
+| Staging + bundle probe | `installer/stage.ps1` | exit 0; 49 files + 6 bundle artifacts; `bundled runtime verified: bundled runtime OK` |
+| Staged install size | measure `installer/staging` | **127.6 MB** (runtime/python 93.6 MB, runtime 117.6 MB, target 9.2 MB) across 2102 files |
+| Staged-install smoke test | `ab-pkg/smoke-install.py` on the staged tree | **13/13 passed**: observer service runs on the bundled interpreter; service answers (401 = up and enforcing auth); observer MCP lists 18 tools and reaches the live service (`observer_status: monitoring`); configs point at the bundled interpreter and stay valid JSON; the browser MCP bridge answers `initialize` |
+| Terminal "+ Terminal" fix | `ab-term-repro/run-verify.mjs` against `verify.html` rebuilt from the current asset | **5/5 passed** — focus stays on `TEXTAREA.xterm-helper-textarea`, keystrokes reach terminal 2, terminal 1 scrollback is restored, a third terminal can be created, no page errors |
+| Driver still detects the bug | same driver against the pre-fix Rust call sequence | **2 checks fail as expected** (`active=BODY`, keystrokes lost) — proves the test discriminates fixed from broken |
+| Global MCP config uses the bundled interpreter | `cargo test` unit tests | `the_global_config_uses_the_bundled_interpreter`, `the_global_config_falls_back_to_the_system_python`, `the_global_config_keeps_the_users_own_settings` all pass |
+
+### Known limitations / not done
+
+- **No version bump, commit, push, tag or release.** The user did not authorize release work, so `Cargo.toml` still
+  reads 0.6.11 and nothing is published.
+- **The installer `.exe` was not produced here.** NSIS is a release-CI step; staging, the bundle probe and the
+  staged-install smoke test were run locally instead, and `File /r "staging\*.*"` in `agent-browser.nsi` picks up the
+  new `runtime/` tree without a change to that script.
+- The website still advertises the shipped **0.6.11 / 28 MB** download on the homepage; that number describes the
+  currently published installer, not this unreleased build. The docs page states the next installer's ~130 MB.
+- The staged-install smoke test's *global* config check reflects the user's pre-existing 0.6.11 install, which the app
+  deliberately prefers over the test tree; the bundled-interpreter behaviour for that file is proven by the Rust unit
+  tests instead.
+
 ## Earlier status (2026-11-23)
 Implemented and verified: cargo test 4/4; cargo build --release; MCP handshake with 9 tools; end-to-end click changed fixture status to BUTTON A CLICKED; typing produced HELLO in the text field; password-field click refused; viewport-only screenshots; JSONL action log. Registered in `opencode.jsonc` as `agent-browser` (restart OpenCode to load). Inline-image tool results were attempted and rejected by rmcp's `#[tool]` return-type constraints; the working String-returning tools were restored. Known limitations: no true live video stream — the agent sees discrete screenshots on demand; no navigate/create-tab tool by design.

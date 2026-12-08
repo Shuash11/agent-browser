@@ -102,6 +102,9 @@
     position: absolute; top: 40px; left: 0; right: 0; height: 34px;
     display: flex; align-items: center; gap: 6px; padding: 0 var(--space-2);
     background: var(--surface); border-bottom: 1px solid var(--line); overflow-x: auto;
+    /* Chrome, not text: without this the strip behaves like a paragraph and
+       the pointer turns into a text I-beam over the tab labels. */
+    user-select: none; -webkit-user-select: none;
   }
   #termTabs .t {
     min-height: 24px; padding: 0 10px; border-radius: var(--pill);
@@ -293,6 +296,12 @@
   window.__termClear = function () {
     term.reset();
     term.clear();
+  };
+  /* Rebuilding the tab strip removes the button the user just pressed, which
+     drops DOM focus onto <body> and leaves the terminal deaf to typing.
+     The GUI calls this after every tab change to hand focus back to xterm. */
+  window.__termFocus = function () {
+    term.focus();
   };
 </script>
 </body>

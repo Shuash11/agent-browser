@@ -13,6 +13,9 @@ use crate::ipc::UserEvent;
 pub type TerminalWriter = Arc<Mutex<Box<dyn Write + Send>>>;
 type TerminalMaster = Arc<Mutex<Box<dyn MasterPty + Send>>>;
 
+/// Extra environment variables applied to a terminal session.
+pub type TerminalEnv = Vec<(String, String)>;
+
 struct ChildGuard {
     child: Mutex<Box<dyn Child + Send + Sync>>,
 }
@@ -39,6 +42,7 @@ impl TerminalSession {
         prog: &str,
         args: &[&str],
         cwd: &PathBuf,
+        env: &TerminalEnv,
         proxy: EventLoopProxy<UserEvent>,
         tab: usize,
     ) -> Result<Self, Box<dyn std::error::Error>> {
@@ -53,6 +57,9 @@ impl TerminalSession {
         let mut cmd = CommandBuilder::new(prog);
         for arg in args {
             cmd.arg(arg);
+        }
+        for (key, value) in env {
+            cmd.env(key, value);
         }
         cmd.cwd(cwd);
         let child = pair.slave.spawn_command(cmd)?;

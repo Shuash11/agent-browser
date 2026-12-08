@@ -7,6 +7,7 @@ mod local_model;
 mod mcp;
 mod policy;
 mod protocol;
+mod runtime;
 mod saved_links;
 mod terminal;
 mod updater;

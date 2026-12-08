@@ -172,7 +172,12 @@ struct TerminalTab {
     session_id: usize,
     title: String,
     session: crate::terminal::TerminalSession,
-    pending: String,
+    /// Everything this terminal has printed, bounded by `MAX_TERM_BUFFER`.
+    /// The panel shows one terminal at a time in a single shared xterm, so
+    /// each session keeps its own history here and it is replayed when the
+    /// user switches back. Without this, switching terminals wiped the
+    /// visible output of the terminal being left behind.
+    scrollback: String,
 }
 
 fn terminal_tabs_json(tabs: &[TerminalTab], active_id: usize) -> String {
@@ -238,7 +243,39 @@ fn append_bounded_buffer(buffer: &mut String, data: &str) {
 }
 
 fn append_terminal_output(tab: &mut TerminalTab, data: &str) {
-    append_bounded_buffer(&mut tab.pending, data);
+    append_bounded_buffer(&mut tab.scrollback, data);
+}
+
+/// The ordered scripts that repaint the terminal panel for one session.
+///
+/// The strip is rebuilt from scratch on every change, which removes the
+/// button the user just pressed and drops DOM focus onto `<body>` — the
+/// terminal then stopped receiving keystrokes. The last call hands focus
+/// back to xterm so typing always reaches the shell.
+fn terminal_view_calls(tabs_json: &str, scrollback: &str) -> Vec<String> {
+    let mut calls = vec![
+        "window.__termClear && window.__termClear()".to_string(),
+        format!("window.__setTerminalTabs({tabs_json})"),
+    ];
+    if let Ok(js) = serde_json::to_string(scrollback) {
+        calls.push(format!("window.__termWrite({js})"));
+    }
+    calls.push("window.__fit && window.__fit()".to_string());
+    calls.push("window.__termFocus && window.__termFocus()".to_string());
+    calls
+}
+
+/// Repaint the shared terminal panel for `active_id`, restoring that
+/// terminal's scrollback and giving the terminal keyboard focus.
+fn repaint_terminal(
+    terminal: &wry::WebView,
+    tabs: &[TerminalTab],
+    active_id: usize,
+    scrollback: &str,
+) {
+    for call in terminal_view_calls(&terminal_tabs_json(tabs, active_id), scrollback) {
+        let _ = terminal.evaluate_script(&call);
+    }
 }
 
 fn screen_dimensions(width: f64, height: f64, rx: f64, ry: f64) -> (i32, i32) {
@@ -1358,6 +1395,9 @@ fn normalize_mcp_paths(root: &Path) {
     let root_text = root.to_string_lossy().replace('\\', "/");
     let exe = format!("{root_text}/target/release/agent-browser.exe");
     let observer = visual_observer_script(root).to_string_lossy().replace('\\', "/");
+    // Use the interpreter that ships with the app when there is one, so the
+    // observer server never depends on Python being installed system-wide.
+    let interpreter = crate::runtime::BundledRuntime::discover(root).python_interpreter();
     for name in [
         "opencode.jsonc",
         ".opencode/opencode.jsonc",
@@ -1371,6 +1411,7 @@ fn normalize_mcp_paths(root: &Path) {
             .replace("./visual-observer/mcp_server.py", &observer);
         // Keep cwd absolute too; a literal "." is ambiguous for OpenCode.
         updated = updated.replace("\"cwd\": \".\"", &format!("\"cwd\": \"{root_text}\""));
+        updated = set_visual_observer_interpreter(&updated, &interpreter);
         if updated == original {
             continue;
         }
@@ -1381,6 +1422,43 @@ fn normalize_mcp_paths(root: &Path) {
             let _ = std::fs::remove_file(&tmp);
         }
     }
+}
+
+/// Point the `visual-observer` MCP server at a specific Python interpreter.
+///
+/// The interpreter is the first entry of that server's command array, so the
+/// replacement is limited to the text that follows the server name. The value
+/// is written as a JSON string literal, so a Windows path keeps its
+/// backslashes without breaking the config.
+fn set_visual_observer_interpreter(config: &str, interpreter: &str) -> String {
+    const SERVER: &str = "\"visual-observer\"";
+    let Some(server_at) = config.find(SERVER) else {
+        return config.to_string();
+    };
+    let Some(command_at) = config[server_at..].find("\"command\"") else {
+        return config.to_string();
+    };
+    let after_command = server_at + command_at;
+    let Some(open_at) = config[after_command..].find('[') else {
+        return config.to_string();
+    };
+    let open = after_command + open_at;
+    let Some(quote_at) = config[open..].find('"') else {
+        return config.to_string();
+    };
+    let quote = open + quote_at;
+    let Some(end_quote) = config[quote + 1..].find('"') else {
+        return config.to_string();
+    };
+    let end = quote + 1 + end_quote;
+    let Ok(literal) = serde_json::to_string(interpreter) else {
+        return config.to_string();
+    };
+    let mut out = String::with_capacity(config.len() + literal.len());
+    out.push_str(&config[..quote]);
+    out.push_str(&literal);
+    out.push_str(&config[end + 1..]);
+    out
 }
 
 /// Register the harness MCP servers in OpenCode's global config so they are
@@ -1396,6 +1474,16 @@ fn register_global_mcp(root: &Path) {
         .map(|p| p.join("Programs").join("Agent Browser"))
         .filter(|p| p.join("target").join("release").join("agent-browser.exe").is_file());
     let effective = installed_root.as_deref().unwrap_or(root);
+    write_global_mcp(&path, effective);
+}
+
+/// Write the MCP server registrations into OpenCode's global config file.
+///
+/// The observer server runs on the interpreter that ships with the app, so a
+/// machine without Python installed still gets a working desktop-perception
+/// server. The file is written atomically, and the user's own settings in it
+/// are preserved.
+fn write_global_mcp(path: &Path, effective: &Path) {
     let app = effective.to_string_lossy().replace('\\', "/");
     let mut config: serde_json::Value = std::fs::read_to_string(&path)
         .ok()
@@ -1431,7 +1519,10 @@ fn register_global_mcp(root: &Path) {
         "visual-observer".into(),
         serde_json::json!({
             "type": "local",
-            "command": ["python", format!("{app}/visual-observer/mcp_server.py")],
+            "command": [
+                crate::runtime::BundledRuntime::discover(effective).python_interpreter(),
+                format!("{app}/visual-observer/mcp_server.py")
+            ],
             "cwd": app,
             "timeout": { "startup": 15000, "execution": 30000 },
             "enabled": true
@@ -1458,9 +1549,14 @@ fn spawn_observer(root: &Path) -> Option<Child> {
     ];
     let script = candidates.into_iter().find(|p| p.is_file())?;
     let data_dir = script.parent()?.join("data");
-    ProcessCommand::new("python")
+    // Prefer the interpreter that ships with the app: the observer must work
+    // on a machine that has never had Python installed.
+    let (program, script_args) =
+        crate::runtime::BundledRuntime::discover(root).python_script(&script);
+    let mut command = ProcessCommand::new(program);
+    command.args(script_args);
+    command
         .args([
-            script.to_string_lossy().as_ref(),
             "--data-dir",
             data_dir.to_string_lossy().as_ref(),
             "--auto-grant",
@@ -1537,8 +1633,16 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
 
     let (opencode_prog, opencode_args) = terminal_command();
     let initial_args: Vec<&str> = opencode_args.iter().map(|s| s.as_str()).collect();
+    // The bundled runtime is put on PATH so a terminal opened by the app can
+    // call the same interpreter the MCP servers use.
+    let terminal_env = crate::runtime::BundledRuntime::discover(&root).terminal_environment();
     let session = crate::terminal::TerminalSession::spawn(
-        &opencode_prog, &initial_args, &root, term_proxy.clone(), 0,
+        &opencode_prog,
+        &initial_args,
+        &root,
+        &terminal_env,
+        term_proxy.clone(),
+        0,
     )?;
     let term_proxy_ipc = event_loop.create_proxy();
     let term_log_dir = logs.clone();
@@ -1840,7 +1944,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
         session_id: 0,
         title: "Terminal 1".to_string(),
         session,
-        pending: String::new(),
+        scrollback: String::new(),
     }];
     let mut active_term = 0usize;
     let mut next_term = 2usize;
@@ -1899,25 +2003,22 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                     if let Some(entry) = terminal_tabs.iter_mut().find(|t| t.session_id == tab) {
                         append_terminal_output(entry, &data);
                     }
+                    /* Only the visible terminal is written live; the others keep
+                       their history in `scrollback` until they are selected. */
                     if is_active && term_ready {
-                        if let Some(entry) = terminal_tabs.iter_mut().find(|t| t.session_id == tab) {
-                            let output = std::mem::take(&mut entry.pending);
-                            if let Ok(js) = serde_json::to_string(&output) {
-                                let _ = terminal.evaluate_script(&format!("window.__termWrite({js})"));
-                            }
+                        if let Ok(js) = serde_json::to_string(&data) {
+                            let _ = terminal.evaluate_script(&format!("window.__termWrite({js})"));
                         }
                     }
                 }
                 crate::ipc::UserEvent::TermReady => {
                     term_ready = true;
-                    let _ = terminal.evaluate_script(&format!(
-                        "window.__setTerminalTabs({})", terminal_tabs_json(&terminal_tabs, active_term)));
-                    if let Some(entry) = terminal_tabs.iter_mut().find(|t| t.session_id == active_term) {
-                        let output = std::mem::take(&mut entry.pending);
-                        if let Ok(js) = serde_json::to_string(&output) {
-                            let _ = terminal.evaluate_script(&format!("window.__termWrite({js})"));
-                        }
-                    }
+                    let scrollback = terminal_tabs
+                        .iter()
+                        .find(|t| t.session_id == active_term)
+                        .map(|t| t.scrollback.clone())
+                        .unwrap_or_default();
+                    repaint_terminal(&terminal, &terminal_tabs, active_term, &scrollback);
                 }
                 crate::ipc::UserEvent::TerminalInput { data } => {
                     if let Some(entry) = terminal_tabs.iter().find(|t| t.session_id == active_term) {
@@ -1938,22 +2039,23 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                             let next_args: Vec<&str> =
                                 opencode_args.iter().map(|s| s.as_str()).collect();
                             match crate::terminal::TerminalSession::spawn(
-                                &opencode_prog, &next_args, &root, term_proxy.clone(), next_term,
+                                &opencode_prog,
+                                &next_args,
+                                &root,
+                                &terminal_env,
+                                term_proxy.clone(),
+                                next_term,
                             ) {
                                 Ok(session) => {
                                     terminal_tabs.push(TerminalTab {
                                         session_id: next_term,
                                         title: format!("Terminal {next_term}"),
                                         session,
-                                        pending: String::new(),
+                                        scrollback: String::new(),
                                     });
                                     active_term = next_term;
                                     next_term += 1;
-                                    let _ = terminal.evaluate_script("window.__termClear && window.__termClear()");
-                                    let js = terminal_tabs_json(&terminal_tabs, active_term);
-                                    let _ = terminal.evaluate_script(&format!("window.__setTerminalTabs({js})"));
-                                    let _ = terminal.evaluate_script("window.__fit && window.__fit()");
-                                    let _ = terminal.evaluate_script("window.focus && window.focus()");
+                                    repaint_terminal(&terminal, &terminal_tabs, active_term, "");
                                 }
                                 Err(e) => {
                                     let _ = terminal.evaluate_script(&format!(
@@ -1964,18 +2066,10 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         "switch" => {
                             if let Some(id) = index {
-                                if terminal_tabs.iter().any(|t| t.session_id == id) {
+                                if let Some(pos) = terminal_tabs.iter().position(|t| t.session_id == id) {
                                     active_term = id;
-                                    let _ = terminal.evaluate_script("window.__termClear && window.__termClear()");
-                                    if let Some(entry) = terminal_tabs.iter_mut().find(|t| t.session_id == active_term) {
-                                        let output = std::mem::take(&mut entry.pending);
-                                        if let Ok(js) = serde_json::to_string(&output) {
-                                            let _ = terminal.evaluate_script(&format!("window.__termWrite({js})"));
-                                        }
-                                    }
-                                    let js = terminal_tabs_json(&terminal_tabs, active_term);
-                                    let _ = terminal.evaluate_script(&format!("window.__setTerminalTabs({js})"));
-                                    let _ = terminal.evaluate_script("window.__fit && window.__fit()");
+                                    let scrollback = terminal_tabs[pos].scrollback.clone();
+                                    repaint_terminal(&terminal, &terminal_tabs, active_term, &scrollback);
                                 }
                             }
                         }
@@ -1988,16 +2082,12 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                                         if active_term == id || !terminal_tabs.iter().any(|t| t.session_id == active_term) {
                                             active_term = terminal_tabs[pos.saturating_sub(1)].session_id;
                                         }
-                                        let _ = terminal.evaluate_script("window.__termClear && window.__termClear()");
-                                        if let Some(entry) = terminal_tabs.iter_mut().find(|t| t.session_id == active_term) {
-                                            let output = std::mem::take(&mut entry.pending);
-                                            if let Ok(js) = serde_json::to_string(&output) {
-                                                let _ = terminal.evaluate_script(&format!("window.__termWrite({js})"));
-                                            }
-                                        }
-                                        let js = terminal_tabs_json(&terminal_tabs, active_term);
-                                        let _ = terminal.evaluate_script(&format!("window.__setTerminalTabs({js})"));
-                                        let _ = terminal.evaluate_script("window.__fit && window.__fit()");
+                                        let scrollback = terminal_tabs
+                                            .iter()
+                                            .find(|t| t.session_id == active_term)
+                                            .map(|t| t.scrollback.clone())
+                                            .unwrap_or_default();
+                                        repaint_terminal(&terminal, &terminal_tabs, active_term, &scrollback);
                                     }
                                 }
                             }
@@ -3710,9 +3800,162 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
 mod tests {
     use super::{
         append_bounded_buffer, decode_base64, files_import_json, navigation_url,
-        safe_image_filename, save_image_js, terminal_tab_entries, valid_update_choice,
-        MAX_TERM_BUFFER,
+        safe_image_filename, save_image_js, set_visual_observer_interpreter,
+        terminal_tab_entries, terminal_view_calls, valid_update_choice,
+        write_global_mcp, MAX_TERM_BUFFER,
     };
+
+    /// Build a fake install tree and return it plus the global config path.
+    fn fake_install(tag: &str, with_python: bool) -> (std::path::PathBuf, std::path::PathBuf) {
+        let base = std::env::temp_dir().join(format!("agent-browser-global-mcp-{tag}"));
+        let _ = std::fs::remove_dir_all(&base);
+        let exe_dir = base.join("target").join("release");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        std::fs::write(exe_dir.join("agent-browser.exe"), b"stub").unwrap();
+        let observer_dir = base.join("visual-observer");
+        std::fs::create_dir_all(&observer_dir).unwrap();
+        std::fs::write(observer_dir.join("mcp_server.py"), b"# stub").unwrap();
+        if with_python {
+            let python_dir = base.join("runtime").join("python");
+            std::fs::create_dir_all(&python_dir).unwrap();
+            std::fs::write(python_dir.join("python.exe"), b"stub").unwrap();
+        }
+        let config = base.join("opencode.json");
+        (base, config)
+    }
+
+    #[test]
+    fn the_global_config_uses_the_bundled_interpreter() {
+        let (base, config) = fake_install("bundled", true);
+        write_global_mcp(&config, &base);
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+        let servers = &parsed["mcp"]["servers"];
+        let observer = servers["visual-observer"]["command"][0]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            observer.ends_with("python.exe"),
+            "the observer should run on the bundled interpreter, got {observer}"
+        );
+        assert!(
+            observer.starts_with(&base.to_string_lossy().to_string()),
+            "the interpreter should live inside the install folder, got {observer}"
+        );
+
+        /* The browser server still points at the app itself. */
+        let browser = servers["agent-browser"]["command"][0].as_str().unwrap();
+        assert!(browser.ends_with("target/release/agent-browser.exe"), "{browser}");
+
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn the_global_config_falls_back_to_the_system_python() {
+        let (base, config) = fake_install("system", false);
+        write_global_mcp(&config, &base);
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+        assert_eq!(parsed["mcp"]["servers"]["visual-observer"]["command"][0], "python");
+
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn the_global_config_keeps_the_users_own_settings() {
+        let (base, config) = fake_install("preserve", true);
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(
+            &config,
+            r#"{"theme":"dark","mcp":{"servers":{"my-tools":{"command":["node","x.js"]}}}}"#,
+        )
+        .unwrap();
+
+        write_global_mcp(&config, &base);
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+        assert_eq!(parsed["theme"], "dark");
+        assert!(parsed["mcp"]["servers"]["my-tools"].is_object());
+
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn the_observer_server_uses_the_bundled_interpreter() {
+        let config = r#"{
+  "mcp": {
+    "servers": {
+      "agent-browser": {
+        "type": "local",
+        "command": [
+          "./target/release/agent-browser.exe",
+          "mcp"
+        ]
+      },
+      "visual-observer": {
+        "type": "local",
+        "command": [
+          "python",
+          "./visual-observer/mcp_server.py"
+        ]
+      }
+    }
+  }
+}"#;
+        let updated =
+            set_visual_observer_interpreter(config, "C:/app/runtime/python/python.exe");
+        assert!(updated.contains(r#""C:/app/runtime/python/python.exe""#));
+        assert!(!updated.contains(r#""python","#));
+        /* The agent-browser server must keep its own command. */
+        assert!(updated.contains(r#""./target/release/agent-browser.exe""#));
+        /* Only the observer's interpreter changes. */
+        assert_eq!(updated.matches("python.exe").count(), 1);
+    }
+
+    #[test]
+    fn a_windows_interpreter_path_stays_valid_json() {
+        let config = r#"{"mcp":{"servers":{"visual-observer":{"command":["python","x.py"]}}}}"#;
+        let updated =
+            set_visual_observer_interpreter(config, r"C:\Program Files\Agent Browser\runtime\python\python.exe");
+        /* Backslashes are escaped, so the file still parses as JSON. */
+        assert!(updated.contains(r#""C:\\Program Files\\Agent Browser\\runtime\\python\\python.exe""#));
+        let parsed: serde_json::Value = serde_json::from_str(&updated).unwrap();
+        assert_eq!(
+            parsed["mcp"]["servers"]["visual-observer"]["command"][0],
+            r"C:\Program Files\Agent Browser\runtime\python\python.exe"
+        );
+    }
+
+    #[test]
+    fn a_config_without_the_observer_server_is_left_alone() {
+        let config = r#"{"mcp":{"servers":{"agent-browser":{"command":["python"]}}}}"#;
+        assert_eq!(
+            set_visual_observer_interpreter(config, "C:/python.exe"),
+            config
+        );
+    }
+
+    #[test]
+    fn terminal_view_restores_focus_after_the_tab_strip_is_rebuilt() {
+        let calls = terminal_view_calls("[]", "");
+        /* Rebuilding the strip drops DOM focus; the last call must give the
+           keyboard back to the terminal, otherwise typing goes nowhere. */
+        assert_eq!(calls.first().map(String::as_str), Some("window.__termClear && window.__termClear()"));
+        assert!(calls.iter().any(|c| c.starts_with("window.__setTerminalTabs(")));
+        assert_eq!(calls.last().map(String::as_str), Some("window.__termFocus && window.__termFocus()"));
+        assert!(calls.iter().any(|c| c.contains("window.__fit")));
+    }
+
+    #[test]
+    fn terminal_view_replays_the_selected_terminal_scrollback() {
+        let calls = terminal_view_calls("[]", "hello\r\n$ ");
+        let write = calls.iter().find(|c| c.starts_with("window.__termWrite(")).unwrap();
+        assert_eq!(write, "window.__termWrite(\"hello\\r\\n$ \")");
+    }
 
     #[test]
     fn terminal_tab_entries_are_indexed_and_mark_active() {
@@ -3757,6 +4000,7 @@ mod tests {
         assert!(html.contains("terminal_new"));
         assert!(html.contains("terminal_hide"));
         assert!(html.contains("window.__termClear"));
+        assert!(html.contains("window.__termFocus"));
 
         let rail = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/terminal/rail.html"),
