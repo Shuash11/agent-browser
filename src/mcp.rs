@@ -92,12 +92,6 @@ pub(crate) fn resolve_within(root: &Path, rel: &str) -> Result<PathBuf, String> 
 use crate::protocol::{Command, MouseButton, Response};
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct PathParams {
-    /// Absolute path where the PNG screenshot should be saved.
-    pub path: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
 pub struct ScreenshotParams {
     /// Absolute path. Defaults save a downscaled JPEG (extension becomes .jpg).
     pub path: String,

@@ -78,6 +78,16 @@
   #status { color:var(--muted); font-size:11px; }
   #status.ok { color:var(--success); }
   #status.error { color:var(--danger); }
+  /* Unmistakable save confirmation: a banner, not a whisper. */
+  #banner {
+    display:none; margin-top:var(--space-3); padding:12px 16px;
+    background:rgba(48,209,88,0.12); border:1px solid rgba(48,209,88,0.45);
+    border-radius:var(--radius-md); color:var(--text); font-size:12px;
+  }
+  #banner.show { display:block; }
+  #banner .tick { color:var(--success); font-weight:700; margin-right:8px; }
+  #banner.error { background:rgba(255,122,122,0.10); border-color:rgba(255,122,122,0.45); }
+  #banner.error .tick { color:var(--danger); }
   .note { color:var(--muted-2); font-size:10px; margin-top:var(--space-3); line-height:1.5; }
 </style>
 </head>
@@ -98,6 +108,7 @@
     <button id="saveBtn" aria-label="Save links">Save</button>
     <span id="status" role="status" aria-live="polite"></span>
   </div>
+  <div id="banner" role="status" aria-live="polite"><span class="tick">✓</span><span id="bannerText"></span></div>
   <div class="note">Links are stored only on this PC in your user profile folder (Agent Browser\saved-links.json).
   Save links only — never passwords or sign-in codes. The agent can read these links only when it asks for them.</div>
 </div>
@@ -170,6 +181,13 @@
     status.className = ok ? 'ok' : (text ? 'error' : '');
   };
 
+  var banner = document.getElementById('banner');
+  var bannerText = document.getElementById('bannerText');
+  window.__setSaveBanner = function (text, ok) {
+    bannerText.textContent = text || '';
+    banner.className = ok === false ? 'show error' : (text ? 'show' : '');
+  };
+
   document.getElementById('addBtn').addEventListener('click', function () {
     var nameEl = document.getElementById('newName');
     var urlEl = document.getElementById('newUrl');
@@ -186,9 +204,28 @@
   });
 
   document.getElementById('saveBtn').addEventListener('click', function () {
+    // If the user typed a new account but forgot to click Add, keep it anyway
+    // instead of silently dropping it.
+    var nameEl = document.getElementById('newName');
+    var urlEl = document.getElementById('newUrl');
+    var pendingName = nameEl.value.trim();
+    var pendingUrl = urlEl.value.trim();
+    if (pendingName && pendingUrl) {
+      var existing = rows.find(function (r) { return r.label.toLowerCase() === pendingName.toLowerCase(); });
+      if (existing) { existing.url = pendingUrl; } else { rows.push({ label: pendingName, url: pendingUrl, custom: true }); }
+      nameEl.value = ''; urlEl.value = '';
+      render();
+    } else if (pendingName || pendingUrl) {
+      window.__setSaveBanner('Almost there — fill in BOTH the account name and the link, or clear the empty field before saving.', false);
+      (pendingName ? urlEl : nameEl).focus();
+      return;
+    }
     var links = rows.filter(function (r) { return r.url; })
                     .map(function (r) { return { label: r.label, url: r.url }; });
     send({ type: 'settings_save', value: JSON.stringify(links) });
+    var btn = document.getElementById('saveBtn');
+    btn.disabled = true; btn.textContent = 'Saving…';
+    setTimeout(function () { btn.disabled = false; btn.textContent = 'Save'; }, 1200);
   });
 </script>
 </body>

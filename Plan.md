@@ -90,7 +90,7 @@ Debugging notes baked into the code: wry's `evaluate_script_with_callback` retur
 User-approved scope: both drag tiers, click verify option, implement now.
 
 1. `browser_drag_id {from,to,steps?}` — synthetic in-page drag between two layout elements (HTML5 DnD dispatch with real DataTransfer when `draggable`, else pointer down/move/up sequence); returns {path, dropped/overAccepted, moved}.
-2. `browser_drag {from,to,space,steps}` — space:"page" (default per docs) synthetic pointer drag at page coords (sliders, canvas-2D); space:"screen" real OS drag via enigo (focus → press → interpolated moves → release) for isTrusted-strict sites and WebGL.
+2. `browser_drag {from,to,space,steps}` — space:"screen" (default) real OS drag via enigo (focus → press → interpolated moves → release) for isTrusted-strict sites and WebGL; space:"page" synthetic pointer drag at page coords (sliders, canvas-2D).
 3. `verify:true` on browser_click / browser_click_id — DOM click at the same point + fingerprint compare (URL, control count, text length, scroll) after ~300 ms; returns changed:true/false. Uses WebView2 promise-resolving ExecuteScript (single evaluation, true pre-click baseline).
 4. `browser_scroll_to {id}` — scroll a layout element into center view by ID.
 5. Safety: drag endpoints pass the password-field check (both endpoints); drags blocked on app-internal pages like clicks; Drag endpoints included in chrome-exclusion checks.

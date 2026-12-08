@@ -93,6 +93,32 @@ fn project_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// Give the process its own taskbar identity and load assets/app.ico as the
+/// window icon. Without an explicit AppUserModelID Windows may group the
+/// window under the launcher (powershell.exe) and show a generic icon.
+fn apply_app_identity() {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+        const AUMID: &str = "Shuash11.AgentBrowser";
+        let wide_aumid: Vec<u16> = AUMID.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            SetCurrentProcessExplicitAppUserModelID(wide_aumid.as_ptr());
+        }
+    }
+}
+
+/// Load assets/app.ico (beside the executable) into a tao window icon.
+/// Returns None silently when the file is missing — the app still runs with
+/// the system default icon.
+fn load_app_icon() -> Option<tao::window::Icon> {
+    let path = project_dir().join("assets").join("app.ico");
+    let img = image::io::Reader::open(&path).ok()?.with_guessed_format().ok()?.decode().ok()?;
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    tao::window::Icon::from_rgba(rgba.into_raw(), w, h).ok()
+}
+
 fn agent_cursor_js(fx: f64, fy: f64) -> String {
     format!(
         r#"(function(){{
@@ -1624,11 +1650,13 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
     let event_loop = EventLoopBuilder::with_user_event().build();
     let term_proxy = event_loop.create_proxy();
     let ui_proxy = event_loop.create_proxy();
+    apply_app_identity();
     let window = WindowBuilder::new()
         .with_title(crate::control::WINDOW_TITLE)
         .with_inner_size(TaoLogicalSize::new(WINDOW_W, WINDOW_H))
         .with_min_inner_size(TaoLogicalSize::new(MIN_WINDOW_W, MIN_WINDOW_H))
         .with_resizable(true)
+        .with_window_icon(load_app_icon())
         .build(&event_loop)?;
 
     let (opencode_prog, opencode_args) = terminal_command();
