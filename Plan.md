@@ -180,7 +180,7 @@ weights are deliberately NOT bundled.**
 
 | Task | Specialist | Mode | Session ID | Scope | State | Result | Integration |
 |---|---|---|---|---|---|---|---|
-| (none) | — | Direct (Lead) | — | Terminal fix, bundled runtime, packaging, docs strings | Integrated | Verified below | In-tree, uncommitted |
+| (none) | — | Direct (Lead) | — | Terminal fix, bundled runtime, packaging, docs strings | Integrated | Verified below | Released in v0.7.0 |
 | v0.7.0 release | release-manager | Background | `ses_da9a391a3ffe90s3KKkoKrUsdH` | commit, merge `origin/main`, bump to 0.7.0, push, tag, monitor CI | Done | Released | `v0.7.0` → `3f5e521`; CI and Release runs both **success** |
 | v0.7.1 release | release-manager | Background | `ses_da9a391a3ffe90s3KKkoKrUsdH` | bump to 0.7.1, push `main`, tag, monitor CI | Done | Released | `v0.7.1` → `9f979f2`; CI run `48129568870` and Release run `48129661251` both **success**; asset `AgentBrowser-Setup-0.7.1.exe`, 55,113,010 bytes, SHA-256 `A2FB6BD038280BE5A2D7DF3CBB31A30B90AE8690BC1AC01ACDB4A95E55212267` |
 
