@@ -44,7 +44,7 @@ You stay signed in. The agent never needs your passwords.
 
 ## Get started
 
-1. Download the latest installer from [Releases](https://github.com/Shuash11/agent-browser/releases) (about 130 MB, no admin rights needed).
+1. Download the latest installer from [Releases](https://github.com/Shuash11/agent-browser/releases) (about 55 MB to download, and roughly 130 MB once installed; no admin rights needed).
 2. Open Agent Browser on Windows 11. A ready terminal starts inside the app.
 3. Describe what you want in OpenCode.
 4. Watch the agent work in the browser panel, and step in for anything sensitive.
