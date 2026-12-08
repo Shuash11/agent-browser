@@ -67,6 +67,12 @@ jobs:
           $tag = $env:GITHUB_REF_NAME
           $version = $tag.Substring(1)
           $asset = "installer\output\AgentBrowser-Setup-$version.exe"
+          # The notes are built from the commits in this release, so they
+          # always describe what actually shipped. The stable section about
+          # the installer's contents is appended by the script.
+          $notes = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          & .\scripts\release-notes.ps1 -Tag $tag -OutFile $notes
+          if (-not (Test-Path $notes)) { throw "release notes were not generated: $notes" }
           gh release view $tag --repo Shuash11/agent-browser 2>$null | Out-Null
           if ($LASTEXITCODE -eq 0) {
             Write-Host "Release $tag already exists; uploading asset only."
@@ -74,7 +80,7 @@ jobs:
           } else {
             gh release create $tag --repo Shuash11/agent-browser --verify-tag `
               --title "Agent Browser $tag" `
-              --notes "Agent Browser $tag`n`nHarness identity injection:`n- Adds HARNESS.md instructions describing the embedded Agent Browser runtime.`n- opencode-harness.cmd sets AGENT_BROWSER_HARNESS=1 before launching OpenCode.`n- All four OpenCode configs include HARNESS.md instructions.`n- Identity and config are scoped to OpenCode started from the app directory via the wrapper; plain opencode in another project folder loads neither.`n- All 47 browser_* MCP tools remain available.`n- The default Agent Browser config uses the model/provider already configured in OpenCode; optional provider examples are separate profiles.`n- The installer stages HARNESS.md alongside AGENTS.md and the four configs.`n`nWhat ships in the installer:`n- The agent-browser MCP server (the app itself).`n- The Visual Observer MCP server, together with a private Python runtime and its dependencies, so it works on a machine with no Python installed.`n- The llama.cpp runtime for the optional local model, which you supply yourself.`n- The agent harness (OpenCode) and LLM model weights are not bundled; install the harness you want to use.`n`nPrerequisites: Windows 11, WebView2, and an agent harness on PATH (OpenCode is the one this app is built against). Optional NVIDIA profile use requires NVIDIA_API_KEY." `
+              --notes-file $notes `
               $asset
           }
           if ($LASTEXITCODE -ne 0) { throw 'GitHub release step failed' }

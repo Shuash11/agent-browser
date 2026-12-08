@@ -182,7 +182,7 @@ weights are deliberately NOT bundled.**
 |---|---|---|---|---|---|---|---|
 | (none) | — | Direct (Lead) | — | Terminal fix, bundled runtime, packaging, docs strings | Integrated | Verified below | In-tree, uncommitted |
 | v0.7.0 release | release-manager | Background | `ses_da9a391a3ffe90s3KKkoKrUsdH` | commit, merge `origin/main`, bump to 0.7.0, push, tag, monitor CI | Done | Released | `v0.7.0` → `3f5e521`; CI and Release runs both **success** |
-| v0.7.1 release | release-manager | Background | `ses_da9a391a3ffe90s3KKkoKrUsdH` | bump to 0.7.1, push `main`, tag, monitor CI | Running | Pending | — |
+| v0.7.1 release | release-manager | Background | `ses_da9a391a3ffe90s3KKkoKrUsdH` | bump to 0.7.1, push `main`, tag, monitor CI | Done | Released | `v0.7.1` → `9f979f2`; CI run `48129568870` and Release run `48129661251` both **success**; asset `AgentBrowser-Setup-0.7.1.exe`, 55,113,010 bytes, SHA-256 `A2FB6BD038280BE5A2D7DF3CBB31A30B90AE8690BC1AC01ACDB4A95E55212267` |
 
 No background assignments were made for the feature work itself: the work was a single tightly-coupled change set
 across the GUI, the MCP configuration and the installer, so delegation would have added integration cost without
@@ -273,6 +273,54 @@ change makes them verifiable and adds the secret-hygiene fix.
   runs with the system default icon rather than failing.
 - The icon is loaded from `assets/app.ico` beside the executable. If that file is missing the app falls back
   to the system default, exactly as before.
+
+---
+
+## Fix: release notes now describe the release that shipped (2026-12-09)
+
+### The defect
+
+The GitHub release notes were a **fixed string inside `.github/workflows/release.yml`**. Every release therefore
+published the same text. `v0.7.1` shipped the taskbar-icon and saved-links-banner fixes but its notes described
+the harness-identity feature from an earlier release. The notes were wrong about the release, not merely
+incomplete.
+
+### The fix
+
+`scripts/release-notes.ps1` builds the notes from the commits between the previous tag and the tag being
+released, so the published notes always describe what actually shipped. The stable section about the installer's
+contents is appended, because that does not change from release to release. The workflow calls the script and
+passes the result to `gh release create --notes-file`.
+
+### Verification
+
+| Check | How | Result |
+|---|---|---|
+| The script is ASCII only | byte scan | 0 non-ASCII bytes — Windows PowerShell 5.1 reads `.ps1` as ANSI, and a non-ASCII character inside a string literal corrupts the line it sits on |
+| It produces the right notes for v0.7.1 | `scripts/release-notes.ps1 -Tag v0.7.1` | the changelog names the three real commits and omits the `chore(release):` version bump |
+| The notes file is clean | byte scan | UTF-8, **no BOM** (a BOM would show as an invisible character at the start of the notes) |
+| A first-ever release does not crash | a temporary tag on the root commit | falls back to "no previous tag found" and lists the commits up to that tag; the temporary tag was removed afterwards |
+| A native command failing does not abort the script | `git describe` against a non-existent tag | git is called through a helper that checks the exit code, because `$ErrorActionPreference = "Stop"` turns a native command's stderr into a terminating error |
+| The workflow still parses | YAML parse | 6 steps, the release step reads the notes file and fails loudly if it is missing |
+| The generated notes are not committed | `git check-ignore -v release-notes.md` | ignored; the CI run writes them to `$env:RUNNER_TEMP` instead |
+| The published notes are now correct | `gh release view v0.7.1` / `v0.7.0` | both releases now describe their own changes |
+
+### What was applied to the already-published releases
+
+`v0.7.1` and `v0.7.0` were corrected in place with `gh release edit --notes-file`. The tags, the assets, the
+digests, the publish dates and the "Latest" flag were **not** touched: the v0.7.1 asset is still 55,113,010 bytes
+with SHA-256 `A2FB6BD03828...212267`, and `v0.7.1` is still what `/releases/latest` returns, so the app's
+self-updater still offers the right download.
+
+For `v0.7.0` one line was added by hand: commit `09bb0cd` ("feat(installer): ship the full package...") also
+carried the "+ Terminal" focus fix, so the commit message alone does not name it. The fix is verifiably in the
+`v0.7.0` tag (`assets/terminal/index.html` defines `window.__termFocus` there), so the published notes say so.
+
+### Known limitation
+
+Commit messages are the source of truth for the generated changelog, so a commit that bundles several changes is
+described only by its own message. This is visible in `v0.7.0` and is why that release's notes were corrected by
+hand. From here on, a commit that changes more than one user-visible thing should say so in its message.
 
 ---
 
