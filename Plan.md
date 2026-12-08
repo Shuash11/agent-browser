@@ -181,16 +181,20 @@ weights are deliberately NOT bundled.**
 | Task | Specialist | Mode | Session ID | Scope | State | Result | Integration |
 |---|---|---|---|---|---|---|---|
 | (none) | — | Direct (Lead) | — | Terminal fix, bundled runtime, packaging, docs strings | Integrated | Verified below | In-tree, uncommitted |
+| v0.7.0 release | release-manager | Background | `ses_da9a391a3ffe90s3KKkoKrUsdH` | commit, merge `origin/main`, bump to 0.7.0, push, tag, monitor CI | Done | Released | `v0.7.0` → `3f5e521`; CI and Release runs both **success** |
+| v0.7.1 release | release-manager | Background | `ses_da9a391a3ffe90s3KKkoKrUsdH` | bump to 0.7.1, push `main`, tag, monitor CI | Running | Pending | — |
 
-No background assignments were made: the work was a single tightly-coupled change set across the GUI, the MCP
-configuration and the installer, so delegation would have added integration cost without parallel value.
+No background assignments were made for the feature work itself: the work was a single tightly-coupled change set
+across the GUI, the MCP configuration and the installer, so delegation would have added integration cost without
+parallel value. Release *execution* was delegated to the release manager, because it owns the mechanics of the
+commit, tag, push and CI monitoring.
 
 ### Verification (actual commands and observed results, final tree)
 
 | Check | Command | Result |
 |---|---|---|
-| Unit/integration tests | `cargo test --locked` | **65 passed, 0 failed**; 1 pre-existing warning (`PathParams` never constructed) |
-| Release build | `cargo build --release --locked` | exit 0, same single pre-existing warning |
+| Unit/integration tests | `cargo test --locked` | **67 passed, 0 failed** (65 before the 0.7.1 work added two tests) |
+| Release build | `cargo build --release --locked` | exit 0, **no warnings** |
 | Bundle fetch + hash check | `installer/fetch-bundle.ps1` then `-VerifyOnly` | 6/6 artifacts verified against pinned SHA-256 |
 | Staging + bundle probe | `installer/stage.ps1` | exit 0; 49 files + 6 bundle artifacts; `bundled runtime verified: bundled runtime OK` |
 | Staged install size | measure `installer/staging` | **127.6 MB** (runtime/python 93.6 MB, runtime 117.6 MB, target 9.2 MB) across 2102 files |
@@ -198,6 +202,7 @@ configuration and the installer, so delegation would have added integration cost
 | Terminal "+ Terminal" fix | `ab-term-repro/run-verify.mjs` against `verify.html` rebuilt from the current asset | **5/5 passed** — focus stays on `TEXTAREA.xterm-helper-textarea`, keystrokes reach terminal 2, terminal 1 scrollback is restored, a third terminal can be created, no page errors |
 | Driver still detects the bug | same driver against the pre-fix Rust call sequence | **2 checks fail as expected** (`active=BODY`, keystrokes lost) — proves the test discriminates fixed from broken |
 | Global MCP config uses the bundled interpreter | `cargo test` unit tests | `the_global_config_uses_the_bundled_interpreter`, `the_global_config_falls_back_to_the_system_python`, `the_global_config_keeps_the_users_own_settings` all pass |
+| **The published 0.7.0 installer works** | `ab-pkg/smoke-published-install.py` on the downloaded release asset, installed for real | **18/18 passed** — see "Known limitations / not done" below |
 
 ### Known limitations / not done
 
