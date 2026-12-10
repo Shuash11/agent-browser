@@ -58,6 +58,24 @@
     border-radius:50%; background:var(--success); box-shadow:0 0 6px rgba(48,209,88,.7);
   }
   .chip .tile { position:relative; }
+  .chip { position:relative; }
+  .chip .ctl { display:none; position:absolute; width:20px; height:20px; padding:0; border-radius:50%;
+               border:1px solid var(--line-strong); background:var(--surface-raised); color:var(--text-2);
+               font-size:11px; line-height:1; cursor:pointer; align-items:center; justify-content:center; z-index:2; }
+  body.editing .chip .ctl { display:inline-flex; }
+  .chip .ctl.hide { top:4px; right:4px; }
+  .chip .ctl.prev { left:4px; bottom:4px; }
+  .chip .ctl.next { right:4px; bottom:4px; }
+  .editbar { display:flex; justify-content:center; margin-top:16px; }
+  .editbar button { min-height:26px; padding:0 12px; border-radius:999px; border:1px solid var(--line);
+                    background:transparent; color:var(--muted); font-size:11px; cursor:pointer; }
+  .editbar button:hover { color:var(--text-2); border-color:var(--line-strong); }
+  #hiddenTray { display:none; max-width:440px; margin:12px auto 0; text-align:center; }
+  #hiddenTray.has { display:block; }
+  #hiddenTray .tray-label { font-size:10px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); margin-bottom:8px; }
+  #hiddenTray .restore { margin:0 3px 6px; min-height:24px; padding:0 10px; border-radius:999px;
+                         border:1px dashed var(--line-strong); background:transparent; color:var(--text-2);
+                         font-size:11px; cursor:pointer; }
   .tint-pink   { --tint:#ff375f; --tint-bg:rgba(255,55,95,.14);   --tint-line:rgba(255,55,95,.22); }
   .tint-red    { --tint:#ff453a; --tint-bg:rgba(255,69,58,.14);   --tint-line:rgba(255,69,58,.22); }
   .tint-blue   { --tint:#0a84ff; --tint-bg:rgba(10,132,255,.14);  --tint-line:rgba(10,132,255,.24); }
@@ -110,6 +128,9 @@
   <button class="chip" data-label="Google Flow" data-url="https://flow.google.com"><span class="tile tint-indigo"><span class="icon i-globe"></span></span><span class="label">Google Flow</span></button>
 </div>
 
+<div class="editbar"><button id="editShortcuts" type="button" aria-expanded="false">Edit shortcuts</button></div>
+<div id="hiddenTray" aria-label="Hidden shortcuts"></div>
+
 <div class="divider"></div>
 <div class="custom">
   <input id="src" aria-label="Your authorized download URL" placeholder="Paste your authorized download URL" spellcheck="false">
@@ -123,7 +144,10 @@
     window.chrome.webview.postMessage(JSON.stringify({ type: 'navigate', url: url }));
   }
   document.querySelectorAll('[data-url]').forEach(function (b) {
-    b.addEventListener('click', function () { go(b.getAttribute('data-url')); });
+    b.addEventListener('click', function () {
+      if (document.body.classList.contains('editing')) return;
+      go(b.getAttribute('data-url'));
+    });
   });
   // Saved links (Settings → Saved links) merge into the shortcut grid:
   // a saved service chip opens your link, custom accounts get their own chip.
@@ -164,11 +188,15 @@
         text.className = 'label';
         text.textContent = label;
         b.appendChild(tile); b.appendChild(text);
-        b.addEventListener('click', function () { go(b.getAttribute('data-url')); });
+        b.addEventListener('click', function () {
+          if (document.body.classList.contains('editing')) return;
+          go(b.getAttribute('data-url'));
+        });
         grid.appendChild(b);
         customCount++;
       }
     });
+    applyPrefs();
   };
   var input = document.getElementById('src');
   input.value = localStorage.getItem('ab_download_source') || '';
@@ -179,6 +207,107 @@
     localStorage.setItem('ab_download_source', input.value.trim());
     if (input.value.trim()) { go(input.value.trim()); }
   });
+
+  // Shortcut curation: hide + reorder, persisted in localStorage.
+  var PREFS_KEY = 'ab_shortcut_prefs';
+  function loadPrefs() {
+    try {
+      var p = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}');
+      return {
+        hidden: Array.isArray(p.hidden) ? p.hidden : [],
+        order: Array.isArray(p.order) ? p.order : []
+      };
+    } catch (e) { return { hidden: [], order: [] }; }
+  }
+  var prefs = loadPrefs();
+  function savePrefs() {
+    try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch (e) {}
+  }
+  function chipKey(c) { return (c.getAttribute('data-label') || '').toLowerCase(); }
+  function applyPrefs() {
+    var grid = document.querySelector('.shortcuts');
+    if (!grid) return;
+    var chips = Array.prototype.slice.call(grid.querySelectorAll('.chip'));
+    chips.sort(function (a, b) {
+      var ka = chipKey(a), kb = chipKey(b);
+      var ia = prefs.order.indexOf(ka), ib = prefs.order.indexOf(kb);
+      if (ia === -1 && ib === -1) return 0;
+      if (ia === -1) return 1;
+      if (ib === -1) return -1;
+      return ia - ib;
+    });
+    chips.forEach(function (c) {
+      grid.appendChild(c);
+      c.style.display = prefs.hidden.indexOf(chipKey(c)) >= 0 ? 'none' : '';
+      ensureControls(c);
+    });
+    renderHiddenTray();
+  }
+  function ensureControls(c) {
+    if (c.querySelector('.ctl')) return;
+    var label = c.getAttribute('data-label') || '';
+    function ctl(className, text, aria, onActivate) {
+      var s = document.createElement('span');
+      s.className = className; s.textContent = text;
+      s.setAttribute('role', 'button'); s.setAttribute('tabindex', '0');
+      s.setAttribute('aria-label', aria);
+      s.addEventListener('click', function (e) { e.stopPropagation(); onActivate(); });
+      s.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); onActivate(); }
+      });
+      return s;
+    }
+    c.appendChild(ctl('ctl hide', '×', 'Hide shortcut ' + label, function () {
+      var k = chipKey(c);
+      if (prefs.hidden.indexOf(k) < 0) prefs.hidden.push(k);
+      savePrefs(); applyPrefs();
+    }));
+    c.appendChild(ctl('ctl mv prev', '←', 'Move ' + label + ' earlier', function () { moveChip(chipKey(c), -1); }));
+    c.appendChild(ctl('ctl mv next', '→', 'Move ' + label + ' later', function () { moveChip(chipKey(c), 1); }));
+  }
+  function moveChip(key, dir) {
+    var grid = document.querySelector('.shortcuts');
+    if (!grid) return;
+    var keys = Array.prototype.map.call(grid.querySelectorAll('.chip'), chipKey);
+    var vis = keys.filter(function (k) { return prefs.hidden.indexOf(k) < 0; });
+    var i = vis.indexOf(key);
+    if (i < 0) return;
+    var j = i + dir;
+    if (j < 0 || j >= vis.length) return;
+    var tmp = vis[i]; vis[i] = vis[j]; vis[j] = tmp;
+    prefs.order = vis.concat(keys.filter(function (k) { return vis.indexOf(k) < 0; }));
+    savePrefs(); applyPrefs();
+  }
+  function renderHiddenTray() {
+    var tray = document.getElementById('hiddenTray');
+    if (!tray) return;
+    tray.textContent = '';
+    tray.classList.toggle('has', prefs.hidden.length > 0);
+    if (!prefs.hidden.length) return;
+    var label = document.createElement('div');
+    label.className = 'tray-label';
+    label.textContent = 'Hidden shortcuts — click to restore';
+    tray.appendChild(label);
+    prefs.hidden.forEach(function (k) {
+      var b = document.createElement('button');
+      b.type = 'button'; b.className = 'restore'; b.textContent = k;
+      b.setAttribute('aria-label', 'Restore ' + k);
+      b.addEventListener('click', function () {
+        prefs.hidden = prefs.hidden.filter(function (x) { return x !== k; });
+        savePrefs(); applyPrefs();
+      });
+      tray.appendChild(b);
+    });
+  }
+  var editBtn = document.getElementById('editShortcuts');
+  if (editBtn) {
+    editBtn.addEventListener('click', function () {
+      var on = document.body.classList.toggle('editing');
+      editBtn.textContent = on ? 'Done editing' : 'Edit shortcuts';
+      editBtn.setAttribute('aria-expanded', on ? 'true' : 'false');
+    });
+  }
+  applyPrefs();
 </script>
 </body>
 </html>

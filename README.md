@@ -41,7 +41,7 @@ You stay signed in. The agent never needs your passwords.
 - **Clean tab strip** — closed tabs clear from the tab strip and can be reopened from **Recently closed** in the overflow menu, keeping their titles. Tabs the agent opened carry a blue dot; the overflow menu's **Close agent tabs** clears them all at once (your own tabs stay).
 - **Safe defaults** — password entry is refused, and updates are manual.
 - **Optional private mode** — use a local model for work you would rather not send to a cloud provider.
-- **Custom start page** — save the links you use most.
+- **Custom start page** — save the links you use most, and use **Edit shortcuts** to hide or reorder the grid.
 
 ## Get started
 
