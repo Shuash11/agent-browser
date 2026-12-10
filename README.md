@@ -80,7 +80,7 @@ Every bundled third-party artifact is pinned to an exact version and verified by
 - Password fields are blocked by default.
 - Review payments, legal declarations, 2FA, and final submissions yourself.
 - Use it only on sites you are allowed to automate, and respect their terms.
-- Updates are manual and verified before they are installed.
+- Updates are manual and verified before they are installed — they stage as pending and install on your next start, never by killing your session.
 
 ## Who is it for?
 

@@ -4030,7 +4030,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                                 "version": info.version,
                                 "notes": notes,
                                 "actions": [
-                                    { "label": "Update now", "action": "install", "primary": true },
+                                    { "label": "Download update", "action": "install", "primary": true },
                                     { "label": "Remind me later", "action": "later" },
                                     { "label": "Skip this version", "action": "skip" },
                                 ],
@@ -4046,38 +4046,23 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                                 let app_root = root.clone();
                                 let _ = terminal.evaluate_script(
                                     "window.__setUpdateStatus('Downloading update…')");
-                                // Do NOT exit here: the updater script owns shutdown
-                                // after the download completes. Exiting now kills
-                                // this detached thread before it can install.
+                                // Stage-only: download + verify into pending and
+                                // let the launcher install on the next start.
+                                // Never exit or terminate this session here.
                                 std::thread::spawn(move || {
-                                    let installer = std::env::temp_dir().join(format!(
-                                        "agent-browser-{}-{}",
-                                        release.version, release.asset_name
-                                    ));
-                                    if let Err(e) = crate::updater::download_verified(
-                                        &release, &installer,
-                                    ) {
-                                        let _ = p.send_event(crate::ipc::UserEvent::UpdateFailed {
-                                            message: e,
-                                        });
-                                        return;
-                                    }
-                                    let script = app_root.join("apply-update.ps1");
-                                    let launcher = app_root.join("start-agent-browser.ps1");
-                                    let result = std::process::Command::new("powershell.exe")
-                                        .args([
-                                            "-NoProfile", "-WindowStyle", "Hidden",
-                                            "-ExecutionPolicy", "Bypass", "-File",
-                                        ])
-                                        .arg(&script)
-                                        .arg(&installer)
-                                        .arg(&app_root)
-                                        .arg(&launcher)
-                                        .spawn();
-                                    if let Err(e) = result {
-                                        let _ = p.send_event(crate::ipc::UserEvent::UpdateFailed {
-                                            message: format!("could not start updater: {e}"),
-                                        });
+                                    match crate::updater::stage_pending(&app_root, &release) {
+                                        Ok(_) => {
+                                            let _ = p.send_event(
+                                                crate::ipc::UserEvent::UpdateStaged {
+                                                    version: release.version.clone(),
+                                                },
+                                            );
+                                        }
+                                        Err(e) => {
+                                            let _ = p.send_event(
+                                                crate::ipc::UserEvent::UpdateFailed { message: e },
+                                            );
+                                        }
                                     }
                                 });
                             }
@@ -4097,6 +4082,21 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         _ => {}
                     }
+                }
+                crate::ipc::UserEvent::UpdateStaged { version } => {
+                    let _ = terminal.evaluate_script(
+                        "window.__setUpdateStatus && window.__setUpdateStatus('Update staged for next start')");
+                    let show = |payload: serde_json::Value| {
+                        if let Ok(js) = serde_json::to_string(&payload) {
+                            let _ = terminal.evaluate_script(
+                                &format!("window.__showUpdateDialog && window.__showUpdateDialog({js})"));
+                        }
+                    };
+                    show(serde_json::json!({
+                        "title": "Update downloaded",
+                        "message": format!("Version {version} is staged and will install the next time Agent Browser starts. This session stays untouched — no restart needed now."),
+                        "actions": [{ "label": "Close", "action": "close", "primary": true }],
+                    }));
                 }
                 crate::ipc::UserEvent::UpdateFailed { message } => {
                     let show = |payload: serde_json::Value| {

@@ -148,6 +148,49 @@ fn hex(bytes: Vec<u8>) -> String {
     out
 }
 
+pub fn pending_dir(root: &Path) -> PathBuf {
+    root.join("data").join("pending")
+}
+
+pub fn pending_asset_name(asset: &str) -> Result<String, String> {
+    if asset.is_empty() || asset.contains('/') || asset.contains('\\') || asset.contains("..") {
+        return Err("invalid installer asset name".into());
+    }
+    Ok(asset.to_string())
+}
+
+pub fn write_pending_marker(
+    dir: &Path,
+    version: &str,
+    asset: &str,
+    sha256: &str,
+) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| format!("create pending dir failed: {e}"))?;
+    let marker = dir.join("pending-update.json");
+    let tmp = dir.join("pending-update.json.tmp");
+    let text = serde_json::json!({
+        "version": version,
+        "installer": asset,
+        "sha256": sha256.to_ascii_lowercase(),
+    })
+    .to_string();
+    fs::write(&tmp, text).map_err(|e| format!("write pending marker failed: {e}"))?;
+    fs::rename(&tmp, &marker).map_err(|e| format!("finalize pending marker failed: {e}"))?;
+    Ok(())
+}
+
+/// Download + verify the installer into <root>/data/pending and only then
+/// write the marker the launcher acts on. Never touches the running app.
+pub fn stage_pending(root: &Path, info: &ReleaseInfo) -> Result<PathBuf, String> {
+    let asset = pending_asset_name(&info.asset_name)?;
+    let dir = pending_dir(root);
+    fs::create_dir_all(&dir).map_err(|e| format!("create pending dir failed: {e}"))?;
+    let dest = dir.join(&asset);
+    download_verified(info, &dest)?;
+    write_pending_marker(&dir, &info.version, &asset, info.sha256.as_deref().unwrap_or(""))?;
+    Ok(dest)
+}
+
 fn state_path(root: &Path) -> PathBuf {
     root.join("data").join("update-state.json")
 }
@@ -165,4 +208,26 @@ pub fn skip(root: &Path, tag: &str) {
     }
     let text = serde_json::json!({ "skipped_tag": tag }).to_string();
     let _ = fs::write(path, text);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_marker_roundtrips_and_asset_names_are_leaf_only() {
+        let dir = std::env::temp_dir().join("ab-updater-pending-test");
+        let _ = fs::remove_dir_all(&dir);
+        write_pending_marker(&dir, "9.9.9", "AgentBrowser-Setup-9.9.9.exe", "ABCDEF").unwrap();
+        let text = fs::read_to_string(dir.join("pending-update.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["version"], "9.9.9");
+        assert_eq!(v["installer"], "AgentBrowser-Setup-9.9.9.exe");
+        assert_eq!(v["sha256"], "abcdef");
+        assert!(pending_asset_name("../evil.exe").is_err());
+        assert!(pending_asset_name("a/b.exe").is_err());
+        assert!(pending_asset_name("").is_err());
+        assert_eq!(pending_asset_name("ok.exe").unwrap(), "ok.exe");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
