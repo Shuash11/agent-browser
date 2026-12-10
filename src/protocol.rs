@@ -135,6 +135,9 @@ pub enum Command {
     SaveImage { id: String, filename: Option<String> },
     /// Download any web file (audio, PDF, images, documents) through the browser session.
     Download { url: String, filename: Option<String> },
+    /// Attach local file(s) to the page's file input without the native
+    /// picker. Paths are absolute local file paths read by the GUI.
+    UploadFiles { paths: Vec<String>, selector: Option<String> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

@@ -294,6 +294,15 @@ pub struct OpenSavedParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct UploadFilesParams {
+    /// Absolute local file path to attach.
+    pub path: String,
+    /// CSS selector for the file input. Defaults to input[type=file] (first match).
+    #[serde(default)]
+    pub selector: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct DownloadParams {
     /// Direct http(s) file URL (audio, PDF, image, document). Bare hosts get https://.
     pub url: String,
@@ -407,6 +416,7 @@ fn help_json(filter: Option<&str>) -> String {
         ("browser_page_state", "One-call page state: fresh control IDs, video/canvas/img positions and playback, dialogs, progress text. Prefer over screenshots.", "{}"),
         ("browser_save_image", "Download an in-page image by its browser_page_state media index (works for blob:/generated images). Saved to your Agent Browser downloads folder.", "{\"index\":0,\"filename\":\"image.png\"}"),
         ("browser_download", "Download any web file (audio, PDF, image, document) by URL into your Agent Browser downloads folder. Web files only; never bypass logins or paywalls.", "{\"url\":\"https://example.com/file.pdf\",\"filename\":\"file.pdf\"}"),
+        ("browser_upload_files", "Attach a local file to the page file input (default input[type=file]) without the native picker. Absolute local path; fires input+change like a real pick.", "{\"path\":\"C:\\\\media\\\\video.mp4\"}"),
         ("browser_dock", "Dock terminal left or bottom.", "{\"mode\":\"left\"}"),
         ("browser_focus", "Bring the harness window forward.", "{}"),
         ("browser_policy", "Read policy; reload=true re-reads file.", "{\"reload\":false}"),
@@ -442,6 +452,7 @@ fn help_json(filter: Option<&str>) -> String {
             "read -> browser_page_text, then browser_layout",
             "download image -> browser_page_state (media[].index), then browser_save_image {index}",
             "download file -> browser_download {url, filename?} for audio/PDF/documents/web files",
+            "upload file -> browser_upload_files {path, selector?} attaches a local file to the page file input (no native picker)",
             "click -> browser_click_id {id}; if id rejected, browser_layout {refresh:true}",
             "hover -> browser_hover {id}, then browser_click_id on the revealed menu",
             "fill -> browser_fill {target:\"Message\",text:\"...\"} or browser_type_id {id,text}; both handle contenteditable, then browser_key {key:\"Enter\"}",
@@ -971,6 +982,17 @@ impl BrowserService {
         }).await)
     }
 
+    #[tool(description = "Attach a local file to the page file input (default selector input[type=file]) without the native picker. Absolute local path; fires input+change like a real pick. {\"path\":\"C:\\\\media\\\\video.mp4\"}")]
+    async fn browser_upload_files(
+        &self,
+        Parameters(p): Parameters<UploadFilesParams>,
+    ) -> Result<String, McpError> {
+        pack(ipc::call(Command::UploadFiles {
+            paths: vec![p.path],
+            selector: p.selector,
+        }).await)
+    }
+
     #[tool(description = "Save an in-page image to the Agent Browser downloads folder. Use the index from browser_page_state media[] where tag is \"img\". Works for generated/blob images that normal download clicks miss. {\"index\":0,\"filename\":\"image.png\"}")]
     async fn browser_save_image(
         &self,
@@ -1107,7 +1129,7 @@ mod tests {
     fn help_lists_every_tool() {
         let value: serde_json::Value = serde_json::from_str(&help_json(None)).unwrap();
         let tools = value.get("tools").and_then(|v| v.as_array()).unwrap();
-        assert_eq!(tools.len(), 47);
+        assert_eq!(tools.len(), 48);
     }
 
     #[test]

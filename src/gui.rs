@@ -835,6 +835,51 @@ return __result;
 /// the HTML5 DnD event sequence (with a real DataTransfer) when the source is
 /// draggable, otherwise an interpolated pointer/mouse down-move-up sequence.
 /// Refuses password fields at either endpoint, iframes, closed shadow hosts.
+pub fn b64_encode(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    for chunk in data.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | (b[2] as u32);
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+pub fn mime_for_path(path: &std::path::Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
+        Some("mp4") => "video/mp4",
+        Some("mov") => "video/quicktime",
+        Some("webm") => "video/webm",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("png") => "image/png",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("pdf") => "application/pdf",
+        Some("mp3") => "audio/mpeg",
+        Some("wav") => "audio/wav",
+        Some("txt") => "text/plain",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Attach local files (name, mime, base64) to a file input in-page via
+/// DataTransfer, then fire input+change like a real picker selection.
+pub fn upload_files_js(selector: &str, files: &[(String, String, String)]) -> String {
+    let meta: Vec<serde_json::Value> = files
+        .iter()
+        .map(|(n, m, b)| serde_json::json!({"name": n, "mime": m, "b64": b}))
+        .collect();
+    format!(
+        r#"(function(){{try{{var inp=document.querySelector({sel});if(!inp)return JSON.stringify({{ok:false,error:"file input not found: "+{sel}}});var meta={meta};var dt=new DataTransfer();for(var i=0;i<meta.length;i++){{var bin=atob(meta[i].b64);var bytes=new Uint8Array(bin.length);for(var j=0;j<bin.length;j++)bytes[j]=bin.charCodeAt(j);dt.items.add(new File([bytes],meta[i].name,{{type:meta[i].mime}}));}}inp.files=dt.files;inp.dispatchEvent(new Event('input',{{bubbles:true}}));inp.dispatchEvent(new Event('change',{{bubbles:true}}));return JSON.stringify({{ok:true,files:inp.files.length,names:Array.from(inp.files).map(function(f){{return f.name+":"+f.size;}})}});}}catch(e){{return JSON.stringify({{ok:false,error:String(e)}});}}}})()"#,
+        sel = serde_json::to_string(selector).unwrap_or_else(|_| "\"input[type=file]\"".into()),
+        meta = serde_json::to_string(&meta).unwrap_or_else(|_| "[]".into())
+    )
+}
+
 pub fn dom_drag_js(
     from_idx: Option<usize>,
     to_idx: Option<usize>,
@@ -2202,6 +2247,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         | crate::protocol::Command::DomFill { .. }
                         | crate::protocol::Command::HoverId { .. }
                         | crate::protocol::Command::Drag { .. }
+                        | crate::protocol::Command::UploadFiles { .. }
                         | crate::protocol::Command::DragId { .. })
                     {
                         controller.log_command(&cmd, false);
@@ -3067,6 +3113,82 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                             }
                             return;
                         }
+                    }
+                    // Attach local files to the page file input without the
+                    // native picker: read bytes here, hand them to the page
+                    // as DataTransfer files, fire input+change.
+                    if let crate::protocol::Command::UploadFiles { paths, selector } = &cmd {
+                        let sel = selector
+                            .clone()
+                            .unwrap_or_else(|| "input[type=file]".to_string());
+                        let mut files: Vec<(String, String, String)> = Vec::new();
+                        let mut read_error: Option<String> = None;
+                        for p in paths {
+                            let path = std::path::Path::new(p);
+                            match std::fs::metadata(path) {
+                                Ok(md) if md.is_file() => {
+                                    if md.len() > 200 * 1024 * 1024 {
+                                        read_error = Some(format!("file too large (>200MB): {p}"));
+                                        break;
+                                    }
+                                    match std::fs::read(path) {
+                                        Ok(bytes) => {
+                                            let name = path
+                                                .file_name()
+                                                .map(|n| n.to_string_lossy().into_owned())
+                                                .unwrap_or_else(|| "file".into());
+                                            files.push((
+                                                name,
+                                                mime_for_path(path).into(),
+                                                b64_encode(&bytes),
+                                            ));
+                                        }
+                                        Err(e) => {
+                                            read_error = Some(format!("cannot read {p}: {e}"));
+                                            break;
+                                        }
+                                    }
+                                }
+                                Ok(_) => {
+                                    read_error = Some(format!("not a file: {p}"));
+                                    break;
+                                }
+                                Err(e) => {
+                                    read_error = Some(format!("cannot access {p}: {e}"));
+                                    break;
+                                }
+                            }
+                        }
+                        if let Some(msg) = read_error {
+                            controller.log_command(&cmd, false);
+                            let _ = reply.send(crate::protocol::Response::Error { message: msg });
+                            return;
+                        }
+                        if files.is_empty() {
+                            controller.log_command(&cmd, false);
+                            let _ = reply.send(crate::protocol::Response::Error {
+                                message: "no files to upload".into(),
+                            });
+                            return;
+                        }
+                        controller.log_command(&cmd, true);
+                        let js = upload_files_js(&sel, &files);
+                        let slot = Arc::new(Mutex::new(Some(reply)));
+                        let slot_cb = slot.clone();
+                        if let Err(e) = tabs[active].evaluate_script_with_callback(&js, move |value| {
+                            if let Some(reply) = slot_cb.lock().unwrap().take() {
+                                let _ = reply.send(crate::protocol::Response::Text {
+                                    text: value.to_string(),
+                                });
+                            }
+                        }) {
+                            if let Some(reply) = slot.lock().unwrap().take() {
+                                let _ = reply.send(crate::protocol::Response::Error {
+                                    message: format!("upload failed: {e}"),
+                                });
+                            }
+                        }
+                        return;
                     }
                     // Scroll a cached layout element into centre view.
                     if let crate::protocol::Command::ScrollTo { id } = &cmd {
