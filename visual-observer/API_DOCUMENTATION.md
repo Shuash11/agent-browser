@@ -112,8 +112,8 @@ Unauthenticated liveness check: `{ "ok": true, "timestamp": "..." }`.
 The observer never acts. It supplies evidence only:
 
 - Use `get_inputs` when you need to type into a field; it returns accessible text inputs with coordinates and redaction status.
-- For a one-call plan, use `observer_plan_action {"goal":"click Continue"}`. It refreshes observation by default and returns `{tool, args, freshness, verified_region}`; the plan is evidence only — the observer never executes it. It refuses stale or redacted targets.
-- Use `get_actionable_elements` for **fresh** desktop elements. Each includes `x`, `y` (bounds centre), `source`, `observed_at`, and `suggested_tool`.
+- For a one-call plan, use `observer_plan_action {"goal":"click Continue"}`. It refreshes observation by default and returns `{tool, args, freshness, verified_region, score, ambiguous, alternatives}`; the plan is evidence only — the observer never executes it. It refuses stale or redacted targets. Candidates are ranked by a weighted scorer (label whole-word/phrase matches beat id and substring matches); when the runner-up scores within 1 point of the winner the plan carries `ambiguous: true`, a `warning`, and up to two runner-ups in `alternatives` — check the target text before acting on an ambiguous plan.
+- Use `get_actionable_elements` for **fresh** desktop elements. Each includes `x`, `y` (bounds centre), `source`, `observed_at`, and `suggested_tool`. UIA and DOM entries for the same control (same text, centres within 4px) are returned once, preferring the DOM entry; the count removed is reported as `duplicates_removed`.
 - For `source: "uia"`, use Agent Browser's `browser_click {x,y}` — UIA IDs are not browser DOM IDs.
 - For `source: "agent_browser_dom"`, use `browser_click_id` with the harness layout ID.
 - Reject any observation whose `freshness` is not `fresh`.

@@ -20,13 +20,18 @@ from .events import EventBus
 from .memory import MemoryStore
 from .page_text import PageTextSource
 from .perception import UIAPerception
+from .scoring import dedupe_actionable, goal_tokens, is_ambiguous, rank_candidates
 from .state import StateTracker, parse_ts
 from .status import StatusMonitor, VisibleIndicator
 
 
 def _goal_tokens(goal: str) -> list[str]:
-    """Lowercase words usable for matching a goal against element labels."""
-    return [word.lower() for word in goal.replace("_", " ").split() if len(word) > 1]
+    """Content tokens for matching a goal against element labels.
+
+    Delegates to observer.scoring (drops goal verbs/stopwords); kept as a
+    module-level name for existing callers/tests.
+    """
+    return goal_tokens(goal)
 
 
 class VisualObserver:
@@ -684,6 +689,7 @@ class VisualObserver:
                     for control in page.get("controls", [])
                     if str(control.get("input_type", "")).lower() != "password"
                 )
+            items, duplicates_removed = dedupe_actionable(items)
             reason = self.capture.observation_block_reason()
             if reason:
                 self.status.set_state(reason)
@@ -694,6 +700,7 @@ class VisualObserver:
                 }
             return {
                 "elements": items,
+                "duplicates_removed": duplicates_removed,
                 "controls_truncated": bool(page.get("controls_truncated")) if page else False,
                 "scope": "desktop_uia_and_active_browser_dom",
                 "hint": "DOM controls use browser_click_id/browser_type_id; UIA controls use screen coordinates.",
@@ -867,15 +874,10 @@ class VisualObserver:
                     e for e in candidates
                     if wanted in e["type"].lower() or wanted in e["text"].lower()
                 ]
+            ranked: list[tuple[float, dict]] = []
             if tokens:
-                scored = []
-                for element in candidates:
-                    haystack = f"{element['text']} {element['element_id']}".lower()
-                    score = sum(1 for token in tokens if token in haystack)
-                    if score:
-                        scored.append((score, element))
-                scored.sort(key=lambda pair: pair[0], reverse=True)
-                candidates = [element for _, element in scored]
+                ranked = rank_candidates(tokens, candidates)
+                candidates = [element for _, element in ranked]
             if not candidates:
                 return {
                     "ok": False,
@@ -919,8 +921,24 @@ class VisualObserver:
                 },
                 "verified_region": list(target["bounds"]),
                 "actionable": target["freshness"] == "fresh",
+                "score": ranked[0][0] if ranked else 0.0,
+                "ambiguous": is_ambiguous(ranked) if ranked else False,
+                "alternatives": [
+                    {
+                        "element_id": alt["element_id"],
+                        "text": alt["text"],
+                        "source": alt["source"],
+                        "score": alt_score,
+                    }
+                    for alt_score, alt in ranked[1:3]
+                ],
                 "timestamp": utc_now(),
             }
+            if plan["ambiguous"]:
+                plan["warning"] = (
+                    "multiple elements match the goal closely; "
+                    "verify the target text before acting"
+                )
             if is_input(target):
                 plan["next"] = {
                     "tool": "browser_type_id" if tool == "browser_click_id" else "browser_type",

@@ -18,7 +18,9 @@ Get-ChildItem -Path $Source -File |
 foreach ($directory in @("observer", "tests")) {
   $sourceDirectory = Join-Path $Source $directory
   if (Test-Path $sourceDirectory) {
-    Copy-Item $sourceDirectory (Join-Path $destination $directory) -Recurse -Force
+    $destinationDirectory = Join-Path $destination $directory
+    New-Item -ItemType Directory -Force -Path $destinationDirectory | Out-Null
+    Copy-Item (Join-Path $sourceDirectory "*") $destinationDirectory -Recurse -Force
   }
 }
 
