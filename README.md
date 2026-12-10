@@ -36,7 +36,7 @@ You stay signed in. The agent never needs your passwords.
 - **Multi-step requests** — one instruction can run a short sequence of actions, then verify the result.
 - **Readable pages** — the agent works from page text and labeled controls, not pixel guessing.
 - **Visible cursor and action log** — see where it clicked and what it did, step by step.
-- **Files drawer** — share small text notes with the agent without leaving the app.
+- **Files drawer** - share small text notes and images with the agent without leaving the app; image files preview inline.
 - **Flexible layout** — dock the terminal on the left or at the bottom, resize it, and switch between tabs.
 - **Clean tab strip** — closed tabs clear from the tab strip and can be reopened from **Recently closed** in the overflow menu, keeping their titles.
 - **Safe defaults** — password entry is refused, and updates are manual.

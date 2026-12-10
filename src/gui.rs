@@ -539,14 +539,47 @@ fn files_read_json(rel: &str) -> String {
         Ok(size) => size,
         Err(e) => return serde_json::json!({ "error": format!("cannot read: {e}") }).to_string(),
     };
+    let file_url = Url::from_file_path(&target)
+        .map(|u| u.to_string())
+        .unwrap_or_default();
+    let ext = target
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let is_image = matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif");
+    if is_image {
+        if size > crate::mcp::MAX_SHARED_BYTES {
+            return serde_json::json!({
+                "error": "image too large for preview (max 2 MB) — use Open in panel",
+                "path": rel,
+                "size": size,
+                "file_url": file_url,
+            })
+            .to_string();
+        }
+        return match fs::read(&target) {
+            Ok(bytes) => serde_json::json!({
+                "path": rel,
+                "size": size,
+                "image_data": format!("data:{};base64,{}", mime_for_path(&target), b64_encode(&bytes)),
+                "file_url": file_url,
+            })
+            .to_string(),
+            Err(e) => serde_json::json!({
+                "error": format!("cannot read: {e}"),
+                "path": rel,
+                "size": size,
+                "file_url": file_url,
+            })
+            .to_string(),
+        };
+    }
     if size > crate::mcp::MAX_SHARED_BYTES {
         return serde_json::json!({ "error": "file too large (max 2 MB)" }).to_string();
     }
     match fs::read_to_string(&target) {
         Ok(text) => {
-            let file_url = Url::from_file_path(&target)
-                .map(|u| u.to_string())
-                .unwrap_or_default();
             serde_json::json!({ "path": rel, "size": size, "text": text, "file_url": file_url }).to_string()
         }
         Err(e) => {
@@ -561,7 +594,9 @@ fn files_read_json(rel: &str) -> String {
                 "error": reason,
                 "resolved": target.to_string_lossy(),
                 "size": size,
-            }).to_string()
+                "file_url": file_url,
+            })
+            .to_string()
         }
     }
 }
@@ -1404,6 +1439,7 @@ try {
     '.p{height:45%;min-height:120px;border-top:1px solid #2e2e31;display:flex;flex-direction:column;background:#111113;}' +
     '.p .t{font-size:10px;text-transform:uppercase;letter-spacing:.1em;color:#8e8e93;padding:9px 14px;}' +
     '.p pre{flex:1;overflow:auto;margin:0;padding:0 14px 12px;white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,Consolas,monospace;font-size:11px;}' +
+    '.p img.pi{flex:1;min-height:0;width:100%;object-fit:contain;display:none;background:#111113;}' +
     '.drop{margin:10px 14px 14px;padding:16px;text-align:center;color:#8e8e93;border:1px dashed #424246;border-radius:12px;background:#1c1c1e;}' +
     '.drop.over{border-color:#0a84ff;color:#0a84ff;background:rgba(10,132,255,.08);}' +
     '@media(prefers-reduced-motion:reduce){*{transition:none!important;}}' +
@@ -1412,7 +1448,7 @@ try {
     '<div class="p" style="height:35%;display:flex;flex-direction:column;">' +
     '<div style="display:flex;align-items:center;gap:8px;padding:7px 14px;"><span id="pt" style="flex:1;color:#8e8e93;font-size:10px;text-transform:uppercase;letter-spacing:.1em;">Preview</span>' +
     '<button id="openPanel" style="display:none;min-height:24px;padding:0 10px;background:rgba(10,132,255,.14);color:#0a84ff;border:1px solid rgba(10,132,255,.45);border-radius:999px;font-size:11px;cursor:pointer;">Open in panel</button></div>' +
-    '<pre id="p" style="flex:1;overflow:auto;margin:0;padding:0 14px 12px;white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,Consolas,monospace;font-size:11px;color:#d6d6db;">Select a text file to preview it here.</pre></div>' +
+    '<pre id="p" style="flex:1;overflow:auto;margin:0;padding:0 14px 12px;white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,Consolas,monospace;font-size:11px;color:#d6d6db;">Select a text file to preview it here.</pre><img id="pi" class="pi" alt="Image preview"></div>' +
     '<div class="drop" id="drop">Drop text files here to add them to the shared folder</div></div>';
   (document.body || document.documentElement).appendChild(host);
   function post(t, v) { window.chrome.webview.postMessage(JSON.stringify({ type: t, value: v || '' })); }
@@ -1448,17 +1484,26 @@ try {
   };
   window.__setFilePreview = function (data) {
     var p = sr.getElementById('p');
+    var pi = sr.getElementById('pi');
     var pt = sr.getElementById('pt');
     var openBtn = sr.getElementById('openPanel');
     if (data.error) {
       pt.textContent = 'Preview unavailable';
+      pi.style.display = 'none'; pi.removeAttribute('src'); p.style.display = '';
       p.textContent = data.error;
       openBtn.style.display = 'none';
       return;
     }
     pt.textContent = 'Preview — ' + (data.path || '');
-    p.textContent = data.text;
-    p.scrollTop = 0;
+    if (data.image_data) {
+      p.style.display = 'none';
+      pi.src = data.image_data;
+      pi.style.display = 'block';
+    } else {
+      pi.style.display = 'none'; pi.removeAttribute('src'); p.style.display = '';
+      p.textContent = data.text;
+      p.scrollTop = 0;
+    }
     if (data.file_url) {
       openBtn.style.display = 'inline-block';
       openBtn.onclick = function () { post('navigate', data.file_url); };
@@ -4336,6 +4381,29 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed["status"], "Added 1 file(s)");
         assert!(base.join("shared").join("a.txt").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn image_files_get_data_url_preview_and_text_files_stay_text() {
+        let base = std::env::temp_dir().join("ab-image-preview-test");
+        let _ = std::fs::remove_dir_all(&base);
+        let shared = base.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::write(shared.join("x.png"), [137u8, 80, 78, 71]).unwrap();
+        std::fs::write(shared.join("a.txt"), "hello").unwrap();
+        std::env::set_var("AGENT_BROWSER_SHARED_DIR", &shared);
+        let img = super::files_read_json("x.png");
+        let txt = super::files_read_json("a.txt");
+        std::env::remove_var("AGENT_BROWSER_SHARED_DIR");
+        let img: serde_json::Value = serde_json::from_str(&img).unwrap();
+        assert!(img.get("error").is_none(), "image preview errored: {img}");
+        let data = img["image_data"].as_str().expect("image_data present");
+        assert!(data.starts_with("data:image/png;base64,"), "unexpected prefix: {data}");
+        assert_eq!(img["file_url"].as_str().unwrap().ends_with("x.png"), true);
+        let txt: serde_json::Value = serde_json::from_str(&txt).unwrap();
+        assert_eq!(txt["text"], "hello");
+        assert!(txt.get("image_data").is_none());
         let _ = std::fs::remove_dir_all(&base);
     }
 
