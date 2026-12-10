@@ -1,4 +1,4 @@
-# Agent Browser — design specification (v0.3.2)
+# Agent Browser - design specification
 
 ## Direction
 macOS dark-mode-inspired: neutral graphite surfaces (#1e1e1e / #2c2c2e), system-blue accent (#0A84FF), rounded 10px controls, subtle borders and restrained shadows. Traffic-light buttons in the terminal header are functional close/minimize/maximize controls, not decoration. Chrome recedes so the page remains the visual focus.
@@ -63,7 +63,7 @@ Only hover/focus color transitions (120ms ease). No entrance animations, no blur
 Visible focus rings, semantic buttons with `aria-label`, live region for navigation status, ≥24px targets, contrast-checked muted text, keyboard operation of all toolbar controls, reduced-motion support. Drag has a non-drag alternative (`browser_dock` / dock button).
 
 ## Update dialog
-A native Windows dialog with three choices: **Yes = Update now**, **No = Remind me later**, **Cancel = Skip this version**. Triggered only by the user's "Check for updates" button in the terminal header. Message shows the new version and truncated release notes. "Skip" persists the tag in `data/update-state.json`. Download is SHA-256 verified against the GitHub asset digest before any installer runs.
+An in-app dialog with three choices: **Download update** (stages the verified installer as pending — it installs on the next start; the live session is never terminated), **Remind me later**, **Skip this version**. Triggered only by the user's "Check for updates" button in the terminal header. Message shows the new version and truncated release notes. "Skip" persists the tag in `data/update-state.json`. Download is SHA-256 verified against the GitHub asset digest before staging.
 
 ## Acceptance
 - Rendered window matches tokens and spacing at 1600×900, 1100×700, and bottom dock.
