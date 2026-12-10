@@ -685,13 +685,23 @@ fn files_save_json(payload: &str) -> String {
         Err(_) => return serde_json::json!({ "error": "invalid drop payload" }).to_string(),
     };
     let name = parsed.get("name").and_then(|v| v.as_str()).unwrap_or("");
-    let text = parsed.get("text").and_then(|v| v.as_str()).unwrap_or("");
     if name.is_empty() || name.len() > 200
         || name.contains('/') || name.contains('\\') || name.contains("..")
     {
         return serde_json::json!({ "error": "file name must be plain (no folders)" }).to_string();
     }
-    if text.len() as u64 > crate::mcp::MAX_SHARED_BYTES {
+    let bytes: Vec<u8> = if let Some(data_url) = parsed.get("data_url").and_then(|v| v.as_str()) {
+        let Some((_, b64)) = data_url.split_once(',') else {
+            return serde_json::json!({ "error": "invalid image data" }).to_string();
+        };
+        match b64_decode(b64) {
+            Some(bytes) => bytes,
+            None => return serde_json::json!({ "error": "invalid image data" }).to_string(),
+        }
+    } else {
+        parsed.get("text").and_then(|v| v.as_str()).unwrap_or("").as_bytes().to_vec()
+    };
+    if bytes.len() as u64 > crate::mcp::MAX_SHARED_BYTES {
         return serde_json::json!({ "error": "file too large (max 2 MB)" }).to_string();
     }
     let root = crate::mcp::shared_root();
@@ -700,7 +710,7 @@ fn files_save_json(payload: &str) -> String {
         Err(e) => return serde_json::json!({ "error": e }).to_string(),
     };
     let tmp = target.with_extension(format!("tmp-{}", std::process::id()));
-    if let Err(e) = fs::write(&tmp, text) {
+    if let Err(e) = fs::write(&tmp, &bytes) {
         return serde_json::json!({ "error": format!("save failed: {e}") }).to_string();
     }
     if target.exists() {
@@ -882,6 +892,48 @@ pub fn b64_encode(data: &[u8]) -> String {
         out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
     }
     out
+}
+
+pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
+    fn val(c: u8) -> Option<u32> {
+        match c {
+            b'A'..=b'Z' => Some((c - b'A') as u32),
+            b'a'..=b'z' => Some((c - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((c - b'0' + 52) as u32),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let bytes = s.as_bytes();
+    if bytes.is_empty() || bytes.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for chunk in bytes.chunks(4) {
+        let mut vals = [0u32; 4];
+        let mut pad = 0usize;
+        for (i, &c) in chunk.iter().enumerate() {
+            if c == b'=' {
+                pad += 1;
+                vals[i] = 0;
+            } else {
+                if pad > 0 {
+                    return None;
+                }
+                vals[i] = val(c)?;
+            }
+        }
+        let n = (vals[0] << 18) | (vals[1] << 12) | (vals[2] << 6) | vals[3];
+        out.push((n >> 16) as u8);
+        if pad < 2 {
+            out.push((n >> 8) as u8);
+        }
+        if pad < 1 {
+            out.push(n as u8);
+        }
+    }
+    Some(out)
 }
 
 pub fn mime_for_path(path: &std::path::Path) -> &'static str {
@@ -1463,7 +1515,7 @@ try {
     '<div style="display:flex;align-items:center;gap:8px;padding:7px 14px;"><span id="pt" style="flex:1;color:#8e8e93;font-size:10px;text-transform:uppercase;letter-spacing:.1em;">Preview</span>' +
     '<button id="openPanel" style="display:none;min-height:24px;padding:0 10px;background:rgba(10,132,255,.14);color:#0a84ff;border:1px solid rgba(10,132,255,.45);border-radius:999px;font-size:11px;cursor:pointer;">Open in panel</button></div>' +
     '<pre id="p" style="flex:1;overflow:auto;margin:0;padding:0 14px 12px;white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,Consolas,monospace;font-size:11px;color:#d6d6db;">Select a text file to preview it here.</pre><img id="pi" class="pi" alt="Image preview"></div>' +
-    '<div class="drop" id="drop">Drop text files here to add them to the shared folder</div></div>';
+    '<div class="drop" id="drop">Drop text or image files here to add them to the shared folder</div></div>';
   (document.body || document.documentElement).appendChild(host);
   function post(t, v) { window.chrome.webview.postMessage(JSON.stringify({ type: t, value: v || '' })); }
   var shown = false;
@@ -1534,9 +1586,13 @@ try {
         if (file.size > 2 * 1024 * 1024) { sr.getElementById('m').textContent = 'File too large (max 2 MB)'; return; }
         var reader = new FileReader();
         reader.onload = function (evt) {
-          post('files_drop', JSON.stringify({ name: file.name, text: String(evt.target.result) }));
+          if (file.type.indexOf('image/') === 0) {
+            post('files_drop', JSON.stringify({ name: file.name, data_url: String(evt.target.result) }));
+          } else {
+            post('files_drop', JSON.stringify({ name: file.name, text: String(evt.target.result) }));
+          }
         };
-        reader.readAsText(file);
+        if (file.type.indexOf('image/') === 0) { reader.readAsDataURL(file); } else { reader.readAsText(file); }
       })(files[i]);
     }
   });
@@ -4449,6 +4505,26 @@ mod tests {
         let txt: serde_json::Value = serde_json::from_str(&txt).unwrap();
         assert_eq!(txt["text"], "hello");
         assert!(txt.get("image_data").is_none());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn dropped_image_data_url_roundtrips_bytes() {
+        assert_eq!(super::b64_decode("aGVsbG8=").unwrap(), b"hello");
+        assert_eq!(super::b64_decode("iVBORw0KGgo="), Some(vec![137u8, 80, 78, 71, 13, 10, 26, 10]));
+        assert!(super::b64_decode("%%%invalid%%%").is_none());
+        let base = std::env::temp_dir().join("ab-drop-image-test");
+        let _ = std::fs::remove_dir_all(&base);
+        let shared = base.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        std::env::set_var("AGENT_BROWSER_SHARED_DIR", &shared);
+        let json = super::files_save_json(
+            "{\"name\":\"x.png\",\"data_url\":\"data:image/png;base64,iVBORw0KGgo=\"}",
+        );
+        std::env::remove_var("AGENT_BROWSER_SHARED_DIR");
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(parsed.get("error").is_none(), "image save errored: {parsed}");
+        assert_eq!(std::fs::read(shared.join("x.png")).unwrap(), vec![137u8, 80, 78, 71, 13, 10, 26, 10]);
         let _ = std::fs::remove_dir_all(&base);
     }
 
