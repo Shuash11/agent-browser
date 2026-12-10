@@ -48,6 +48,15 @@ pub enum UserEvent {
         reply: oneshot::Sender<Response>,
         tab: usize,
     },
+    /// A verify click reported ok-but-unchanged on an eligible target:
+    /// settle re-fingerprint first, then optionally one OS-mouse retry.
+    VerifyClickSettle {
+        text: String,
+        fp_before: String,
+        retry_point: (i32, i32),
+        reply: oneshot::Sender<Response>,
+        tab: usize,
+    },
     /// Terminal tab actions from the terminal header: new, switch, close, hide, show.
     TerminalAction { kind: String, index: Option<usize> },
     /// User clicked "Check for updates" in the terminal header.

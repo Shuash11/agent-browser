@@ -860,6 +860,15 @@ try{{
 var d=window.devicePixelRatio||1,D=window.__abDom;
 function probe(e){{if(!e)return true;var t=D?D.tag(e):e.tagName;var sh=D?D.shadow(e):e.shadowRoot;if(t==='IFRAME'||sh)return true;if(D?D.closed(e):!!(window.__abClosedHosts&&window.__abClosedHosts.has(e)))return true;return false;}}
 function isPw(e){{if(!e)return false;try{{return !!(D?D.closest.call(e,'input[type=password]'):(e.closest&&e.closest('input[type=password]')));}}catch(x){{return false;}}}}
+function tagOf(e){{try{{return D&&D.tag?D.tag(e):e.tagName;}}catch(x){{return e.tagName;}}}}
+function typeOf(e){{try{{return String(D&&D.type?D.type(e):e.type).toLowerCase();}}catch(x){{return String(e.type||'').toLowerCase();}}}}
+function kindOf(e){{if(!e)return 'other';var t=String(tagOf(e)||'').toUpperCase();
+if(t==='A')return 'link';
+if(e.getAttribute&&e.getAttribute('role')==='link')return 'link';
+if(t==='BUTTON'){{var bt=typeOf(e);if(bt==='submit')return 'submit';if(bt==='')return String(e.type||'submit')==='submit'?'submit':'other';return 'other';}}
+if(t==='INPUT'){{var it=typeOf(e);if(it==='submit'||it==='image')return 'submit';}}
+if(e.closest){{try{{if(e.closest('button[type=submit],input[type=submit],input[type=image]'))return 'submit';}}catch(x){{}}}}
+return 'other';}}
 if(!t)return JSON.stringify({{ok:false,reason:'element_not_found'}});
 if(probe(t)||isPw(t))return JSON.stringify({{ok:false,reason:'password_field'}});
 var fp={fp};
@@ -867,7 +876,7 @@ var before=fp();
 try{{if(t.isContentEditable){{t.focus();}}else if(typeof t.focus==='function'){{t.focus({{preventScroll:true}});}}}}catch(e){{}}
 t.click();
 var after=fp();
-__result=JSON.stringify({{ok:true,changed:after!==before}});
+__result=JSON.stringify({{ok:true,changed:after!==before,kind:kindOf(t),fp_before:before}});
 }}catch(e){{__result=JSON.stringify({{ok:false,reason:'js_error',message:String(e&&e.message||e)}});}}
 return __result;
 }})()"#,
@@ -1186,17 +1195,25 @@ pub fn dom_fill_js(index: Option<usize>, target: &str, text: &str) -> String {
     };
     let needle = serde_json::to_string(target).unwrap_or_else(|_| "\"\"".into());
     let value = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into());
+    let set = FILTERED_SET_JS;
     format!(
         "(function(){{var idx={idx},target={needle},text={value};\
-         var sel='input:not([type=password]),textarea,[contenteditable=true],div[role=textbox]';\
-         var els=Array.prototype.slice.call(document.querySelectorAll(sel));\
+         var els={set};\
+         function isTb(e){{if(!e)return false;var t=String(e.tagName||'').toUpperCase();\
+         if(t==='TEXTAREA')return true;\
+         if(t==='INPUT'){{return String(e.getAttribute('type')||'text').toLowerCase()!=='password';}}\
+         if(e.isContentEditable||e.getAttribute('contenteditable')==='true')return true;\
+         return e.getAttribute('role')==='textbox';}}\
          var pick=null;\
-         if(idx!==null){{pick=els[idx]||null;}}\
+         if(idx!==null){{pick=els[idx]||null;\
+           if(pick&&!isTb(pick)){{var pt=String(pick.tagName||'').toUpperCase();\
+             var pw=pt==='INPUT'&&String(pick.getAttribute('type')||'').toLowerCase()==='password';\
+             return JSON.stringify({{ok:false,error:pw?'password_field':'not_a_textbox',reason:pw?'password_field':'not_a_textbox'}});}}}}\
          else{{var a=document.activeElement;\
-           if(a&&(a.isContentEditable||a.tagName==='INPUT'||a.tagName==='TEXTAREA')\
-             &&els.indexOf(a)>=0){{pick=a;}}\
+           if(a&&isTb(a)&&els.indexOf(a)>=0){{pick=a;}}\
            var q=target.toLowerCase();\
            for(var i=0;i<els.length&&!pick;i++){{var e=els[i];\
+             if(!isTb(e))continue;\
              var meta=((e.placeholder||'')+' '+(e.getAttribute('aria-label')||'')+' '+\
              (e.id||'')+' '+(e.name||'')+' '+(e.innerText||'').slice(0,40)).toLowerCase();\
              if(!q||meta.indexOf(q)>=0){{pick=e;break;}}}}}}\
@@ -1204,7 +1221,7 @@ pub fn dom_fill_js(index: Option<usize>, target: &str, text: &str) -> String {
          var rect=pick.getBoundingClientRect();\
          if(rect.top<0||rect.bottom>window.innerHeight||rect.width<2||rect.height<2){{try{{pick.scrollIntoView({{block:'center'}});}}catch(e){{}}}}\
          try{{pick.focus({{preventScroll:true}});}}catch(e){{try{{pick.focus();}}catch(e2){{}}}}\
-         var editable=!!pick.isContentEditable||pick.getAttribute('contenteditable')==='true';\
+         var editable=!!pick.isContentEditable||pick.getAttribute('contenteditable')==='true'||pick.getAttribute('role')==='textbox';\
          var inserted=false;\
          if(editable){{var s=window.getSelection();var r=document.createRange();\
            r.selectNodeContents(pick);r.collapse(false);if(s){{s.removeAllRanges();s.addRange(r);}}\
@@ -1219,7 +1236,9 @@ pub fn dom_fill_js(index: Option<usize>, target: &str, text: &str) -> String {
            try{{pick.dispatchEvent(new Event('input',{{bubbles:true}}));pick.dispatchEvent(new Event('change',{{bubbles:true}}));}}catch(e){{}}\
            inserted=true;}}\
          var back=editable?String(pick.textContent||''):String(pick.value||'');\
-         return JSON.stringify({{ok:inserted&&back.indexOf(text)>=0,focused:document.activeElement===pick||pick.contains(document.activeElement),\
+         if(!back&&pick.innerText)back=String(pick.innerText);\
+         function norm(s){{return String(s).replace(/\\s+/g,' ').trim();}}\
+         return JSON.stringify({{ok:inserted&&norm(back).indexOf(norm(text))>=0,focused:document.activeElement===pick||pick.contains(document.activeElement),\
            editable:editable,length:back.length,scrolled:rect.top<0||rect.bottom>window.innerHeight}});}})()"
     )
 }
@@ -1236,6 +1255,34 @@ pub fn verify_type_js(text: &str) -> String {
          var t=(a.isContentEditable)?String(a.textContent||''):'';\
          return JSON.stringify({{ok:(v+t).indexOf(n)>=0,focused:true,editable:!!a.isContentEditable}});}})()"
     )
+}
+
+/// Standalone fingerprint probe (no click): used to re-check, after a
+/// verify click reported no synchronous change, whether the page has since
+/// reacted before any OS-mouse retry.
+pub fn fingerprint_js() -> String {
+    format!("({fp})()", fp = FINGERPRINT_JS)
+}
+
+/// Parse a `evaluate_script` result (WebView2 may wrap it in quotes) into a
+/// JSON value. Unparseable results yield None.
+pub fn script_json_value(raw: &str) -> Option<serde_json::Value> {
+    let mut value = raw.trim().to_string();
+    if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
+        value = value[1..value.len() - 1].replace("\\\"", "\"");
+    }
+    serde_json::from_str(&value).ok()
+}
+
+/// One trusted OS click at a screen point (mirrors the controller's Click
+/// arm). Used only by the verify-click fallback after the in-page checks
+/// proved the DOM click had no effect on a non-submit, non-link target.
+fn os_mouse_click_at(x: i32, y: i32) -> bool {
+    use enigo::{Button, Coordinate, Direction, Enigo, Mouse, Settings};
+    let Ok(mut enigo) = Enigo::new(&Settings::default()) else { return false };
+    let _ = enigo.move_mouse(x, y, Coordinate::Abs);
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    enigo.button(Button::Left, Direction::Click).is_ok()
 }
 
 /// Parse a `evaluate_script` result (WebView2 may wrap it in quotes).
@@ -2832,16 +2879,26 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         let stale = layout_cache.dirty
                             || layout_cache.tab != active
                             || layout_cache.url != urls[active];
-                        let index = id.as_deref().and_then(|id| {
-                            id.strip_prefix('e').and_then(|s| s.parse::<usize>().ok())
-                                .map(|n| n.saturating_sub(1))
-                        });
                         if id.is_some() && stale {
                             let _ = reply.send(crate::protocol::Response::Error {
                                 message: "layout is stale; call browser_layout {refresh:true}".into(),
                             });
                             return;
                         }
+                        let index = match id.as_deref() {
+                            Some(id_str) => {
+                                match layout_cache.entries.iter().position(|e| e.id == id_str) {
+                                    Some(pos) => Some(pos),
+                                    None => {
+                                        let _ = reply.send(crate::protocol::Response::Error {
+                                            message: format!("unknown layout id: {id_str}; call browser_layout"),
+                                        });
+                                        return;
+                                    }
+                                }
+                            }
+                            None => None,
+                        };
                         let js = dom_fill_js(index, target.as_deref().unwrap_or(""), text);
                         controller.log_command(&cmd, true);
                         let slot = Arc::new(Mutex::new(Some(reply)));
@@ -3134,6 +3191,15 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         _ => None,
                     };
                     if let Some(target) = verify_click {
+                        // Screen point for a possible OS-mouse retry if the
+                        // DOM click provably had no effect (see callback).
+                        let retry_point = match target {
+                            VerifyTarget::Index(_) => resolved_point,
+                            VerifyTarget::Point(rx, ry) => {
+                                let v = controller.viewport();
+                                Some((v.x + rx, v.y + ry))
+                            }
+                        };
                         let js = match target {
                             VerifyTarget::Index(i) => dom_click_verify_js(Some(i), 0, 0),
                             VerifyTarget::Point(rx, ry) => dom_click_verify_js(None, rx, ry),
@@ -3141,11 +3207,48 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         controller.log_command(&cmd, true);
                         let slot = Arc::new(Mutex::new(Some(reply)));
                         let slot_cb = slot.clone();
+                        let proxy_cb = ui_proxy.clone();
+                        let active_tab = active;
                         if let Err(e) = tabs[active].evaluate_script_with_callback(&js, move |value| {
-                            if let Some(reply) = slot_cb.lock().unwrap().take() {
+                            // Guarded fallback: only an ok-but-unchanged click
+                            // on a non-submit, non-link target may retry via
+                            // the OS mouse — and only after a settle
+                            // re-fingerprint still matches the pre-click one
+                            // (VerifyClickSettle handler). Submit/link targets
+                            // are never auto-retried (double-activation risk).
+                            let parsed = script_json_value(&value);
+                            let eligible = retry_point.is_some()
+                                && matches!(&parsed, Some(v)
+                                    if v.get("ok").and_then(|o| o.as_bool()) == Some(true)
+                                        && v.get("changed").and_then(|c| c.as_bool()) == Some(false)
+                                        && v.get("kind").and_then(|k| k.as_str()) == Some("other"));
+                            let reply = slot_cb.lock().unwrap().take();
+                            let Some(reply) = reply else { return };
+                            if !eligible {
                                 let _ = reply.send(crate::protocol::Response::Text {
                                     text: value.to_string(),
                                 });
+                                return;
+                            }
+                            let fp_before = parsed
+                                .as_ref()
+                                .and_then(|v| v.get("fp_before"))
+                                .and_then(|f| f.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            let ev = crate::ipc::UserEvent::VerifyClickSettle {
+                                text: value.to_string(),
+                                fp_before,
+                                retry_point: retry_point.unwrap(),
+                                reply,
+                                tab: active_tab,
+                            };
+                            if let Err(closed) = proxy_cb.send_event(ev) {
+                                if let crate::ipc::UserEvent::VerifyClickSettle { reply, text, .. } =
+                                    closed.0
+                                {
+                                    let _ = reply.send(crate::protocol::Response::Text { text });
+                                }
                             }
                         }) {
                             if let Some(reply) = slot.lock().unwrap().take() {
@@ -3440,6 +3543,58 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         let _ = reply.send(crate::protocol::Response::Error {
                             message: "tab changed during safety check; action cancelled".into(),
                         });
+                        return;
+                    }
+                    // DOM clicks report the in-page result honestly: the
+                    // password gate above has already run, and the click JS
+                    // result (ok:true only when the element existed and was
+                    // clicked) decides success — never unconditional "clicked".
+                    if let crate::protocol::Command::DomClick { id, .. } = &cmd {
+                        if is_password && !crate::policy::policy().allow_password_entry {
+                            let _ = reply.send(crate::protocol::Response::Error {
+                                message: "refused: password field".into(),
+                            });
+                            return;
+                        }
+                        let index = layout_cache
+                            .entries
+                            .iter()
+                            .position(|e| e.id == *id)
+                            .or_else(|| {
+                                id.strip_prefix('e')
+                                    .and_then(|s| s.parse::<usize>().ok())
+                                    .map(|n| n.saturating_sub(1))
+                            });
+                        let Some(i) = index else {
+                            let _ = reply.send(crate::protocol::Response::Error {
+                                message: format!("could not click {id} in DOM (no element or refused)"),
+                            });
+                            return;
+                        };
+                        controller.log_command(&cmd, true);
+                        let js = dom_click_js(i);
+                        let slot = Arc::new(Mutex::new(Some(reply)));
+                        let slot_cb = slot.clone();
+                        let id_cb = id.clone();
+                        if let Err(e) = tabs[tab].evaluate_script_with_callback(&js, move |value| {
+                            if let Some(reply) = slot_cb.lock().unwrap().take() {
+                                let _ = reply.send(if crate::control::dom_click_succeeded(&value) {
+                                    crate::protocol::Response::Ok {
+                                        message: format!("clicked {id_cb} in DOM"),
+                                    }
+                                } else {
+                                    crate::protocol::Response::Error {
+                                        message: format!("could not click {id_cb} in DOM (no element or refused)"),
+                                    }
+                                });
+                            }
+                        }) {
+                            if let Some(reply) = slot.lock().unwrap().take() {
+                                let _ = reply.send(crate::protocol::Response::Error {
+                                    message: format!("could not click {id} in DOM (no element or refused): {e}"),
+                                });
+                            }
+                        }
                         return;
                     }
                     let response = controller.execute(&cmd, &tabs[tab], is_password);
@@ -3760,6 +3915,55 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     _ => {}
                 },
+                crate::ipc::UserEvent::VerifyClickSettle { text, fp_before, retry_point, reply, tab } => {
+                    if tab != active {
+                        let _ = reply.send(crate::protocol::Response::Text { text });
+                        return;
+                    }
+                    // Settle re-fingerprint: retry via OS mouse only if the
+                    // page still matches the pre-click fingerprint.
+                    let slot = Arc::new(Mutex::new(Some(reply)));
+                    let slot_cb = slot.clone();
+                    let text_cb = text.clone();
+                    let settle_js = fingerprint_js();
+                    if tabs[tab]
+                        .evaluate_script_with_callback(&settle_js, move |fp_now| {
+                            let fp_now_str = match script_json_value(&fp_now) {
+                                Some(serde_json::Value::String(s)) => s,
+                                Some(other) => other.to_string(),
+                                None => String::new(),
+                            };
+                            let settled_unchanged =
+                                !fp_now_str.is_empty() && fp_now_str == fp_before;
+                            let via_os =
+                                settled_unchanged && os_mouse_click_at(retry_point.0, retry_point.1);
+                            if let Some(reply) = slot_cb.lock().unwrap().take() {
+                                let text = if via_os {
+                                    match script_json_value(&text_cb) {
+                                        Some(mut v) => {
+                                            if let Some(obj) = v.as_object_mut() {
+                                                obj.insert(
+                                                    "via".into(),
+                                                    serde_json::Value::String("os-mouse".into()),
+                                                );
+                                            }
+                                            v.to_string()
+                                        }
+                                        None => text_cb.clone(),
+                                    }
+                                } else {
+                                    text_cb.clone()
+                                };
+                                let _ = reply.send(crate::protocol::Response::Text { text });
+                            }
+                        })
+                        .is_err()
+                    {
+                        if let Some(reply) = slot.lock().unwrap().take() {
+                            let _ = reply.send(crate::protocol::Response::Text { text });
+                        }
+                    }
+                }
                 crate::ipc::UserEvent::PageQueryResult { kind, text, reply, tab } => {
                     if tab != active {
                         let _ = reply.send(crate::protocol::Response::Error {
@@ -4556,6 +4760,16 @@ mod tests {
         assert!(by_id.contains("execCommand('insertText'"));
         assert!(by_id.contains("InputEvent"));
         assert!(by_id.contains("scrollIntoView"));
+        // ID-fill must enumerate the same filtered set as the layout cache
+        // (index-space contract) and refuse non-textbox picks explicitly.
+        assert!(by_id.contains(super::FILTERED_SET_JS));
+        assert!(by_id.contains("not_a_textbox"));
+        assert!(by_id.contains("password_field"));
+        assert!(by_id.contains("isTb"));
+        // Readback must tolerate editor whitespace differences and fall back
+        // to innerText for virtualized editors (no false "type failed").
+        assert!(by_id.contains("norm(back).indexOf(norm(text))"));
+        assert!(by_id.contains("innerText"));
         let by_target = super::dom_fill_js(None, "Message", "hi");
         assert!(by_target.contains("Message"));
         assert!(by_target.contains("HTMLTextAreaElement.prototype"));
@@ -4675,5 +4889,24 @@ mod tests {
         assert!(!super::script_ok("false"));
         assert!(!super::script_ok("{\"ok\":false}"));
         assert!(!super::script_ok("not json"));
+    }
+
+    #[test]
+    fn verify_click_reports_target_kind_and_fingerprint() {
+        let js = super::dom_click_verify_js(Some(1), 0, 0);
+        assert!(js.contains("kindOf"));
+        assert!(js.contains("fp_before"));
+        assert!(js.contains("'submit'"));
+        assert!(js.contains("'link'"));
+        // Fingerprint-only probe for the settle re-check: same fingerprint
+        // function, invoked, with no click.
+        let fp = super::fingerprint_js();
+        assert!(fp.contains("location.href"));
+        assert!(!fp.contains(".click()"));
+        // Result parsing used by the fallback eligibility check.
+        let v = super::script_json_value("{\"ok\":true,\"changed\":false,\"kind\":\"other\"}")
+            .unwrap();
+        assert_eq!(v["kind"], "other");
+        assert_eq!(v["changed"], false);
     }
 }

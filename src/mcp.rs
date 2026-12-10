@@ -450,8 +450,8 @@ fn page_text_title_url(raw: &str) -> (String, String) {
 fn help_json(filter: Option<&str>) -> String {
     let entries: &[(&str, &str, &str)] = &[
         ("browser_layout", "List interactive elements with IDs.", "{\"refresh\":false}"),
-        ("browser_click_id", "DOM-click an element by ID (no cursor movement).", "{\"id\":\"e3\"}"),
-        ("browser_type_id", "Fill an input or contenteditable by layout ID.", "{\"id\":\"e5\",\"text\":\"hello\"}"),
+        ("browser_click_id", "DOM-click an element by ID (no cursor movement). verify:true reports ok/changed/kind and retries no-effect plain-button clicks via OS mouse.", "{\"id\":\"e3\"}"),
+        ("browser_type_id", "Fill an input or contenteditable by layout ID; refuses non-textbox/password targets.", "{\"id\":\"e5\",\"text\":\"hello\"}"),
         ("browser_fill", "Fill a textbox by placeholder/label; auto-scrolls into view.", "{\"target\":\"Message\",\"text\":\"hello\"}"),
         ("browser_page_text", "Read the active tab's title, URL, text, safe control labels and tab metadata. Never reads field values or switches tabs.", "{}"),
         ("browser_wait_for_text", "Poll page text until it contains text (case-insensitive; title or visible text) or timeout. Returns {found, waited_ms, polls, title, url}; timeout is found:false, not an error. Never switches tabs.", "{\"text\":\"Done\",\"timeout_ms\":10000}"),
@@ -727,7 +727,7 @@ impl BrowserService {
         pack(ipc::call(Command::Layout { refresh: p.refresh.unwrap_or(false) }).await)
     }
 
-    #[tool(description = "Click by layout ID in the DOM (no cursor movement). {\"id\":\"e3\"}")]
+    #[tool(description = "Click by layout ID in the DOM (no cursor movement). With verify:true the result reports whether the page reacted ({ok,changed,kind}); a no-effect click on a plain button retries once via the OS mouse (via:\"os-mouse\") — submit/link targets are never auto-retried. {\"id\":\"e3\"}")]
     async fn browser_click_id(
         &self,
         Parameters(p): Parameters<ClickIdParams>,
@@ -737,7 +737,7 @@ impl BrowserService {
         pack(ipc::call(Command::DomClick { id: p.id, verify: p.verify }).await)
     }
 
-    #[tool(description = "Fill a textbox or contenteditable by ID in one DOM call. {\"id\":\"e5\",\"text\":\"hello\"}")]
+    #[tool(description = "Fill a textbox or contenteditable by layout ID in one DOM call; refuses non-textbox and password targets explicitly (ok:false). {\"id\":\"e5\",\"text\":\"hello\"}")]
     async fn browser_type_id(
         &self,
         Parameters(p): Parameters<TypeIdParams>,

@@ -24,6 +24,18 @@ mod tests {
     }
 
     #[test]
+    fn dom_click_success_requires_ok_true() {
+        assert!(super::dom_click_succeeded(r#"{"ok":true,"focused":true}"#));
+        assert!(!super::dom_click_succeeded(r#"{"ok":false,"focused":false}"#));
+        // WebView2-wrapped (quoted) result, as evaluate callbacks deliver it.
+        assert!(super::dom_click_succeeded("\"{\\\"ok\\\":true}\""));
+        assert!(!super::dom_click_succeeded("\"{\\\"ok\\\":false}\""));
+        assert!(!super::dom_click_succeeded("garbage"));
+        assert!(!super::dom_click_succeeded(""));
+        assert!(!super::dom_click_succeeded("true-ish"));
+    }
+
+    #[test]
     fn password_probe_uses_captured_dom_primitives() {
         let active = super::Controller::password_check_js(None);
         assert!(active.contains("D.active()"));
@@ -47,6 +59,14 @@ pub fn key_produces_text(key: &str) -> bool {
     let pastes = k.split('+').any(|p| p.trim() == "v");
     let modifier = k.contains("ctrl") || k.contains("meta") || k.contains("alt");
     pastes && modifier
+}
+
+/// True only when a `dom_click_js` result reports `ok:true`. WebView2 may
+/// wrap the JSON in quotes; `script_ok` unwraps and parses it. Anything
+/// unparseable or `ok:false` (no element at that layout index) is failure —
+/// a click the page ignored must never be reported as success.
+pub fn dom_click_succeeded(raw: &str) -> bool {
+    crate::gui::script_ok(raw)
 }
 
 /// Map a friendly key name to an enigo key. Returns None for printable
@@ -431,7 +451,7 @@ impl Controller {
                         Some(i) if webview.evaluate_script(&crate::gui::dom_click_js(i)).is_ok() => {
                             Response::Ok { message: format!("clicked {id} in DOM") }
                         }
-                        _ => Response::Error { message: format!("could not click {id} in DOM") },
+                        _ => Response::Error { message: format!("could not click {id} in DOM (no element or refused)") },
                     }
                 }
             }
