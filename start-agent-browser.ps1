@@ -289,6 +289,7 @@ $exe = Join-Path $root "target\release\agent-browser.exe"
 
 $processState = Get-AgentBrowserProcessState
 $pending = Read-PendingUpdate -PendingMarker $pendingMarker -PendingDirectory $pendingDir
+$installDeferred = $pending.Exists -and $pending.SchemaValid -and $pending.HashOk -and $processState.QueryOk -and ($processState.GuiCount -eq 0) -and ($processState.McpCount -gt 0)
 
 if ($PreflightOnly) {
   $runningGui = $null
@@ -304,6 +305,7 @@ if ($PreflightOnly) {
     pending = $pending.Exists
     pendingVersion = $pending.Version
     hashOk = $pending.HashOk
+    installDeferred = $installDeferred
   } | ConvertTo-Json -Compress
   exit 0
 }
@@ -341,6 +343,9 @@ if ($pending.Exists) {
     Show-AgentBrowserError "The pending Agent Browser update marker is invalid. The pending files were kept and no installer was run."
   } elseif (-not $pending.HashOk) {
     Show-AgentBrowserError "The pending Agent Browser update did not match its SHA-256. The pending files were kept and no installer was run."
+  } elseif ($installDeferred) {
+    # MCP bridges can keep the installed executable locked. Keep the staged
+    # update untouched and retry it on a later start after the bridges exit.
   } else {
     $installResult = Invoke-PendingInstaller -InstallerPath $pending.InstallerPath -InstallRoot $root
     if ($installResult.ExitCode -eq 0) {
