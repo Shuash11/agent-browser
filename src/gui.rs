@@ -3382,17 +3382,23 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                 crate::ipc::UserEvent::PageLoaded { url, tab } => {
                     if tab == active { layout_cache.dirty = true; }
                     if tab < urls.len() {
-                        urls[tab] = url.clone();
-                        titles[tab] = if url == newtab_url {
-                            "New Tab".into()
-                        } else if url == settings_url {
-                            "Settings".into()
-                        } else {
-                            Url::parse(&url).ok().and_then(|u| u.host_str().map(|h| h.to_string()))
-                                .unwrap_or_else(|| url.clone())
-                        };
-                        refresh_tabs(&tab_strip, &titles, &urls, active, &closed);
-                        if tab == active {
+                        // Closing a tab loads about:blank. A stale blank callback
+                        // can arrive after the tab is reopened, so it must not
+                        // replace the reopened tab's metadata or toolbar URL.
+                        let is_blank_load = url == "about:blank";
+                        if !closed.get(tab).copied().unwrap_or(false) && !is_blank_load {
+                            urls[tab] = url.clone();
+                            titles[tab] = if url == newtab_url {
+                                "New Tab".into()
+                            } else if url == settings_url {
+                                "Settings".into()
+                            } else {
+                                Url::parse(&url).ok().and_then(|u| u.host_str().map(|h| h.to_string()))
+                                    .unwrap_or_else(|| url.clone())
+                            };
+                            refresh_tabs(&tab_strip, &titles, &urls, active, &closed);
+                        }
+                        if tab == active && !is_blank_load {
                             if let Ok(js) = serde_json::to_string(&url) {
                                 let _ = toolbar.evaluate_script(&format!("window.__setUrl({js})"));
                             }

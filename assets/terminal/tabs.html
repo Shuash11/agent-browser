@@ -44,6 +44,8 @@
                  padding:7px 8px; font-size:12px; color:var(--text);
                  border:0; border-radius:var(--radius-sm); background:transparent; text-align:left; }
   #menu button:hover { background:var(--surface-hover); }
+  #menu .menu-heading { padding:7px 8px 4px; color:var(--muted);
+                       font-size:11px; font-weight:600; }
   #menu img { width:16px; height:16px; border-radius:3px; }
 </style>
 </head>
@@ -76,7 +78,9 @@
     var d = tabData[i];
     var b = document.createElement('button');
     b.className = 'tab' + (i === activeIndex ? ' active' : '') + (d.closed ? ' closed' : '');
-    b.setAttribute('aria-label', 'Tab ' + (i + 1) + ': ' + d.title);
+    b.setAttribute('aria-label', d.closed
+      ? 'Reopen closed tab: ' + (d.title || ('Tab ' + (i + 1)))
+      : 'Tab ' + (i + 1) + ': ' + d.title);
     var img = document.createElement('img');
     img.className = 'fav';
     img.src = favicon(d.url);
@@ -105,16 +109,26 @@
     var available = list.clientWidth;
     var used = 0;
     var hidden = [];
+    var closed = [];
     for (var i = 0; i < tabData.length; i++) {
-      var b = tabButton(i, false);
+      if (tabData[i].closed) { closed.push(i); continue; }
       var w = Math.min(200, Math.max(92, 92 + String(tabData[i].title || '').length * 5));
       if (used + w + 4 > available && used > 0) { hidden.push(i); continue; }
       used += w + 4;
-      list.appendChild(b);
+      list.appendChild(tabButton(i, false));
     }
-    overflow.style.display = hidden.length ? 'flex' : 'none';
+    overflow.style.display = (hidden.length || closed.length) ? 'flex' : 'none';
     if (hidden.length) {
       hidden.forEach(function (i) { menu.appendChild(tabButton(i, true)); });
+    }
+    if (closed.length) {
+      var heading = document.createElement('div');
+      heading.className = 'menu-heading';
+      heading.setAttribute('role', 'heading');
+      heading.setAttribute('aria-level', '2');
+      heading.textContent = 'Recently closed';
+      menu.appendChild(heading);
+      closed.forEach(function (i) { menu.appendChild(tabButton(i, true)); });
     }
   }
 
