@@ -12,6 +12,8 @@
 
 [Download](https://github.com/Shuash11/agent-browser/releases) · [OpenCode](https://opencode.ai/) · [Report an issue](https://github.com/Shuash11/agent-browser/issues)
 
+![Agent Browser: terminal with live agent tool calls beside a browser page](assets/hero.jpg)
+
 </div>
 
 ## What is it?
