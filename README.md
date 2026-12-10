@@ -38,6 +38,7 @@ You stay signed in. The agent never needs your passwords.
 - **Visible cursor and action log** — see where it clicked and what it did, step by step.
 - **Files drawer** — share small text notes with the agent without leaving the app.
 - **Flexible layout** — dock the terminal on the left or at the bottom, resize it, and switch between tabs.
+- **Clean tab strip** — closed tabs clear from the tab strip and can be reopened from **Recently closed** in the overflow menu, keeping their titles.
 - **Safe defaults** — password entry is refused, and updates are manual.
 - **Optional private mode** — use a local model for work you would rather not send to a cloud provider.
 - **Custom start page** — save the links you use most.
