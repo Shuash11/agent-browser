@@ -26,7 +26,6 @@ $files = @(
   "LICENSE",
   "start-agent-browser.ps1",
   "opencode-harness.cmd",
-  "apply-update.ps1",
   "tests/fixture.html",
   "assets/terminal/index.html",
   "assets/terminal/toolbar.html",
