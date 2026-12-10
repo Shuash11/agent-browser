@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -16,6 +17,33 @@ const LOCAL_PROVIDER_ID: &str = "agent-browser-local";
 const LOCAL_MODEL: &str = "agent-browser-local/local-model";
 const LEGACY_LOCAL_MODELS: [&str; 1] = ["local/local-model"];
 const HEALTH_URL: &str = "http://127.0.0.1:8080/health";
+
+/// Validate a candidate model file WITHOUT touching any running model:
+/// must exist, carry a .gguf extension, be at least 8 bytes, and start
+/// with the GGUF magic. Returns the file size in bytes. Callers must run
+/// this before stopping a working model, so a bad path cannot kill it.
+fn validate_gguf(path: &Path) -> Result<u64, String> {
+    if !path.is_file() {
+        return Err(format!("model file not found: {}", path.display()));
+    }
+    if path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase() != "gguf" {
+        return Err("model file must be a .gguf".into());
+    }
+    let size = std::fs::metadata(path)
+        .map_err(|e| format!("could not stat model file {}: {e}", path.display()))?
+        .len();
+    if size < 8 {
+        return Err("model file is too small to be a GGUF".into());
+    }
+    let mut magic = [0u8; 4];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut magic))
+        .map_err(|e| format!("could not read model file {}: {e}", path.display()))?;
+    if &magic != b"GGUF" {
+        return Err("model file is not a valid GGUF (bad magic)".into());
+    }
+    Ok(size)
+}
 
 fn strip_jsonc_comments(input: &str) -> String {
     let chars: Vec<char> = input.chars().collect();
@@ -372,12 +400,9 @@ impl LocalModel {
     pub fn load(&self, raw_path: &str) -> Result<String, String> {
         let _guard = self.op.lock().unwrap();
         let path = PathBuf::from(raw_path.trim().trim_matches('"'));
-        if !path.is_file() {
-            return Err(format!("model file not found: {}", path.display()));
-        }
-        if path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase() != "gguf" {
-            return Err("model file must be a .gguf".into());
-        }
+        // Validate fully before stopping anything: a bad file must leave a
+        // currently running model untouched.
+        let size_bytes = validate_gguf(&path)?;
         let _ = self.stop_locked();
         let exe = self.ensure_runtime()?;
         let mut child = Command::new(&exe)
@@ -423,8 +448,9 @@ impl LocalModel {
         self.save_state(&state)?;
         let result = self.use_provider_inner("local")?;
         Ok(format!(
-            "local model loaded: {} ({result})",
-            path.file_name().unwrap_or_default().to_string_lossy()
+            "local model loaded: {} ({:.1} MiB) ({result})",
+            path.file_name().unwrap_or_default().to_string_lossy(),
+            size_bytes as f64 / (1024.0 * 1024.0)
         ))
     }
 
@@ -625,6 +651,29 @@ mod tests {
         let dir = std::env::temp_dir();
         let m = LocalModel::new(dir);
         assert!(m.load("C:\\definitely\\missing.gguf").is_err());
+    }
+
+    #[test]
+    fn validate_gguf_accepts_real_magic_and_rejects_fakes() {
+        let dir = test_config_dir("validate");
+        let good = dir.join("model.gguf");
+        std::fs::write(&good, b"GGUF........").unwrap();
+        assert_eq!(validate_gguf(&good).unwrap(), 12);
+
+        let bad_magic = dir.join("fake.gguf");
+        std::fs::write(&bad_magic, b"NOPE........").unwrap();
+        assert!(validate_gguf(&bad_magic).unwrap_err().contains("bad magic"));
+
+        let wrong_ext = dir.join("model.txt");
+        std::fs::write(&wrong_ext, b"GGUF........").unwrap();
+        assert!(validate_gguf(&wrong_ext).is_err());
+
+        let too_small = dir.join("tiny.gguf");
+        std::fs::write(&too_small, b"GGU").unwrap();
+        assert!(validate_gguf(&too_small).is_err());
+
+        assert!(validate_gguf(&dir.join("missing.gguf")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

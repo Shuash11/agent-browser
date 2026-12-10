@@ -18,6 +18,7 @@ The user can see this session in the left panel while a Chromium-based page sits
 Use the MCP tools provided by the `agent-browser` server:
 
 - `browser_page_text` — active-tab title, URL, visible text, safe control labels, and tab metadata (cheap). It may include visible editable drafts but never field/password values, and it never switches tabs.
+- `browser_wait_for_text {text, timeout_ms?, poll_ms?}` — poll page text until it contains `text` (case-insensitive, title or visible text) or the timeout elapses (default 10 s, clamped 100 ms–30 s). Returns `{found, waited_ms, polls, title, url}`; a timeout is `found:false`, not an error. Never switches tabs.
 - `browser_layout` — **preferred**. The harness caches every visible interactive element with a stable ID (`e1`, `e2`, …), label, and screen coordinates (`sx`, `sy`). Call it once, then act by ID.
 - `browser_click_id {id}` and `browser_type_id {id,text}` — act on a cached layout ID in one call. IDs refresh automatically when the page, scroll, window, or tab changes; call `browser_layout {refresh:true}` only if an ID is rejected.
 - `browser_page_elements` — raw element list; use only when you need extra detail beyond the cached layout.

@@ -10,6 +10,7 @@ use rmcp::{
 use serde::Deserialize;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::ipc;
 
@@ -158,6 +159,19 @@ pub struct ScrollParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct TextParams {
     pub text: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct WaitForTextParams {
+    /// Text to wait for in the active tab (case-insensitive substring of
+    /// the page title or visible text).
+    pub text: String,
+    /// Give up after this many milliseconds (default 10000, clamped 100..=30000).
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    /// Delay between page-text polls (default 250, clamped 50..=1000).
+    #[serde(default)]
+    pub poll_ms: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -386,6 +400,52 @@ fn url_encode(s: &str) -> String {
     out
 }
 
+pub(crate) const WAIT_DEFAULT_TIMEOUT_MS: u64 = 10_000;
+pub(crate) const WAIT_MIN_TIMEOUT_MS: u64 = 100;
+pub(crate) const WAIT_MAX_TIMEOUT_MS: u64 = 30_000;
+pub(crate) const WAIT_DEFAULT_POLL_MS: u64 = 250;
+pub(crate) const WAIT_MIN_POLL_MS: u64 = 50;
+pub(crate) const WAIT_MAX_POLL_MS: u64 = 1_000;
+
+/// Clamp caller-supplied wait parameters to sane bounds.
+fn clamp_wait_ms(timeout_ms: Option<u64>, poll_ms: Option<u64>) -> (u64, u64) {
+    let timeout = timeout_ms
+        .unwrap_or(WAIT_DEFAULT_TIMEOUT_MS)
+        .clamp(WAIT_MIN_TIMEOUT_MS, WAIT_MAX_TIMEOUT_MS);
+    let poll = poll_ms
+        .unwrap_or(WAIT_DEFAULT_POLL_MS)
+        .clamp(WAIT_MIN_POLL_MS, WAIT_MAX_POLL_MS);
+    (timeout, poll)
+}
+
+/// Haystack for wait matching: title + visible text from a PageText JSON
+/// payload, or the raw payload itself when it is not JSON.
+fn page_text_haystack(raw: &str) -> String {
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) {
+        let title = value.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        let text = value.get("text").and_then(|v| v.as_str()).unwrap_or("");
+        return format!("{title}\n{text}");
+    }
+    raw.to_string()
+}
+
+fn page_text_matches(raw: &str, needle: &str) -> bool {
+    let needle = needle.trim().to_lowercase();
+    if needle.is_empty() {
+        return false;
+    }
+    page_text_haystack(raw).to_lowercase().contains(&needle)
+}
+
+fn page_text_title_url(raw: &str) -> (String, String) {
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) {
+        let title = value.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let url = value.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        return (title, url);
+    }
+    (String::new(), String::new())
+}
+
 /// Compact, copyable usage reference for weak tool-calling models.
 fn help_json(filter: Option<&str>) -> String {
     let entries: &[(&str, &str, &str)] = &[
@@ -394,6 +454,7 @@ fn help_json(filter: Option<&str>) -> String {
         ("browser_type_id", "Fill an input or contenteditable by layout ID.", "{\"id\":\"e5\",\"text\":\"hello\"}"),
         ("browser_fill", "Fill a textbox by placeholder/label; auto-scrolls into view.", "{\"target\":\"Message\",\"text\":\"hello\"}"),
         ("browser_page_text", "Read the active tab's title, URL, text, safe control labels and tab metadata. Never reads field values or switches tabs.", "{}"),
+        ("browser_wait_for_text", "Poll page text until it contains text (case-insensitive; title or visible text) or timeout. Returns {found, waited_ms, polls, title, url}; timeout is found:false, not an error. Never switches tabs.", "{\"text\":\"Done\",\"timeout_ms\":10000}"),
         ("browser_page_elements", "Raw interactive element list.", "{}"),
         ("browser_hover", "Hover an element by ID and refresh layout.", "{\"id\":\"e4\"}"),
         ("browser_search", "Search the web in a NEW tab; query is encoded for you.", "{\"query\":\"local model guide\"}"),
@@ -450,6 +511,7 @@ fn help_json(filter: Option<&str>) -> String {
             "search -> browser_search {query} (new tab by default)",
             "open -> browser_navigate {url} (new tab by default); reuse:true only when the user asks to replace the current tab",
             "read -> browser_page_text, then browser_layout",
+            "wait -> browser_wait_for_text {text, timeout_ms?} polls page text; found:false on timeout is not an error",
             "download image -> browser_page_state (media[].index), then browser_save_image {index}",
             "download file -> browser_download {url, filename?} for audio/PDF/documents/web files",
             "upload file -> browser_upload_files {path, selector?} attaches a local file to the page file input (no native picker)",
@@ -705,6 +767,46 @@ impl BrowserService {
     #[tool(description = "Read the active tab's title, URL, visible text (including visible editable drafts), safe control labels and tab metadata. Never reads input/password values or switches tabs. {}")]
     async fn browser_page_text(&self) -> Result<String, McpError> {
         pack(ipc::call(Command::PageText).await)
+    }
+
+    #[tool(description = "Poll the active tab's page text until it contains text (case-insensitive substring of title or visible text) or timeout_ms elapses (default 10000, clamped 100..30000; poll_ms default 250, clamped 50..1000). Returns JSON {found, waited_ms, polls, title, url}; a timeout is found:false, not an error. Never switches tabs. {\"text\":\"Done\",\"timeout_ms\":10000}")]
+    async fn browser_wait_for_text(
+        &self,
+        Parameters(p): Parameters<WaitForTextParams>,
+    ) -> Result<String, McpError> {
+        if p.text.trim().is_empty() {
+            return Err(McpError::invalid_params(
+                "browser_wait_for_text needs non-empty text",
+                None,
+            ));
+        }
+        let (timeout_ms, poll_ms) = clamp_wait_ms(p.timeout_ms, p.poll_ms);
+        let start = Instant::now();
+        let mut polls: u64 = 0;
+        let mut last_raw = String::new();
+        let mut found = false;
+        loop {
+            polls += 1;
+            last_raw = pack(ipc::call(Command::PageText).await)?;
+            if page_text_matches(&last_raw, &p.text) {
+                found = true;
+                break;
+            }
+            if start.elapsed().as_millis() as u64 >= timeout_ms {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(poll_ms)).await;
+        }
+        let (title, url) = page_text_title_url(&last_raw);
+        Ok(serde_json::json!({
+            "found": found,
+            "waited_ms": start.elapsed().as_millis() as u64,
+            "polls": polls,
+            "text": p.text,
+            "title": title,
+            "url": url,
+        })
+        .to_string())
     }
 
     #[tool(description = "Raw interactive elements. {}")]
@@ -1098,7 +1200,10 @@ impl BrowserService {
 
 #[cfg(test)]
 mod tests {
-    use super::{agent_navigate, help_json, resolve_within, url_encode};
+    use super::{
+        agent_navigate, clamp_wait_ms, help_json, page_text_matches, page_text_title_url,
+        resolve_within, url_encode,
+    };
     use crate::protocol::Command;
     use std::path::Path;
 
@@ -1129,7 +1234,31 @@ mod tests {
     fn help_lists_every_tool() {
         let value: serde_json::Value = serde_json::from_str(&help_json(None)).unwrap();
         let tools = value.get("tools").and_then(|v| v.as_array()).unwrap();
-        assert_eq!(tools.len(), 48);
+        assert_eq!(tools.len(), 49);
+    }
+
+    #[test]
+    fn wait_clamps_to_bounds_and_defaults() {
+        assert_eq!(clamp_wait_ms(None, None), (10_000, 250));
+        assert_eq!(clamp_wait_ms(Some(1), Some(1)), (100, 50));
+        assert_eq!(clamp_wait_ms(Some(999_999), Some(999_999)), (30_000, 1_000));
+        assert_eq!(clamp_wait_ms(Some(5_000), Some(100)), (5_000, 100));
+    }
+
+    #[test]
+    fn wait_matches_title_or_text_case_insensitively() {
+        let raw = r#"{"title":"Inbox (2)","url":"https://example.test/inbox","text":"Hello world"}"#;
+        assert!(page_text_matches(raw, "hello"));
+        assert!(page_text_matches(raw, "INBOX"));
+        assert!(!page_text_matches(raw, "goodbye"));
+        // URL alone is not part of the haystack.
+        assert!(!page_text_matches(raw, "example.test"));
+        assert!(!page_text_matches(raw, "  "));
+        let (title, url) = page_text_title_url(raw);
+        assert_eq!(title, "Inbox (2)");
+        assert_eq!(url, "https://example.test/inbox");
+        // Non-JSON payloads fall back to raw substring matching.
+        assert!(page_text_matches("plain body text", "BODY"));
     }
 
     #[test]
