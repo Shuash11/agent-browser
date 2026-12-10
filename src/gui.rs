@@ -915,6 +915,20 @@ pub fn upload_files_js(selector: &str, files: &[(String, String, String)]) -> St
     )
 }
 
+/// Indices bulk-close may act on: open agent-origin tabs, but never every
+/// open tab — if all open tabs are agent tabs, keep the first one open.
+pub fn agent_close_indices(closed: &[bool], agent_origin: &[bool]) -> Vec<usize> {
+    let open_agent: Vec<usize> = (0..closed.len())
+        .filter(|&i| !closed[i] && agent_origin.get(i).copied().unwrap_or(false))
+        .collect();
+    let open_count = closed.iter().filter(|c| !**c).count();
+    if !open_agent.is_empty() && open_agent.len() >= open_count {
+        open_agent[1..].to_vec()
+    } else {
+        open_agent
+    }
+}
+
 pub fn dom_drag_js(
     from_idx: Option<usize>,
     to_idx: Option<usize>,
@@ -2092,18 +2106,20 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                           "New Tab".to_string(), "New Tab".to_string()];
     let mut urls = tab_urls.clone();
     let mut closed = vec![false; tabs.len()];
+    let mut agent_origin = vec![false; tabs.len()];
     let refresh_tabs = |tabs_w: &wry::WebView, titles: &Vec<String>, urls: &Vec<String>,
-                        active: usize, closed: &Vec<bool>| {
-        if let (Ok(t), Ok(u), Ok(c)) = (
+                        active: usize, closed: &Vec<bool>, agent_origin: &Vec<bool>| {
+        if let (Ok(t), Ok(u), Ok(c), Ok(o)) = (
             serde_json::to_string(titles),
             serde_json::to_string(urls),
             serde_json::to_string(closed),
+            serde_json::to_string(agent_origin),
         ) {
-            let _ = tabs_w.evaluate_script(&format!("window.__setTabs({t},{u},{active},{c})"));
+            let _ = tabs_w.evaluate_script(&format!("window.__setTabs({t},{u},{active},{c},{o})"));
         }
     };
     for (i, tab) in tabs.iter().enumerate() { tab.set_visible(i == 0).ok(); }
-    refresh_tabs(&tab_strip, &titles, &urls, active, &closed);
+    refresh_tabs(&tab_strip, &titles, &urls, active, &closed, &agent_origin);
     println!("GUI ready: root={}; {} tabs, page viewport {:?}", root.display(), tabs.len(), viewport);
 
     // Cloned inside the event loop when a brand-new tab WebView is needed.
@@ -2333,7 +2349,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                             }
                         }
                         layout_cache.dirty = true;
-                        refresh_tabs(&tab_strip, &titles, &urls, active, &closed);
+                        refresh_tabs(&tab_strip, &titles, &urls, active, &closed, &agent_origin);
                         let _ = reply.send(crate::protocol::Response::Ok {
                             message: format!("closed tab {}", *index),
                         });
@@ -2344,7 +2360,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         if *index < tabs.len() && !closed[*index] {
                             active = activate_tab(*index, &tabs, &toolbar, &urls);
                             layout_cache.dirty = true;
-                            refresh_tabs(&tab_strip, &titles, &urls, active, &closed);
+                            refresh_tabs(&tab_strip, &titles, &urls, active, &closed, &agent_origin);
                             let _ = reply.send(crate::protocol::Response::Ok {
                                 message: format!("focused tab {active}"),
                             });
@@ -2426,6 +2442,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                                     titles.push(label.clone());
                                     urls.push(target.clone());
                                     closed.push(false);
+                                    agent_origin.push(true);
                                     (i, false)
                                 }
                                 Err(e) => {
@@ -2438,6 +2455,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         };
                         if reused {
                             closed[next] = false;
+                            agent_origin[next] = true;
                             let _ = tabs[next].load_url(&target);
                             titles[next] = label;
                             urls[next] = target.clone();
@@ -2448,7 +2466,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         ));
                         active = activate_tab(next, &tabs, &toolbar, &urls);
                         layout_cache.dirty = true;
-                        refresh_tabs(&tab_strip, &titles, &urls, active, &closed);
+                        refresh_tabs(&tab_strip, &titles, &urls, active, &closed, &agent_origin);
                         let _ = reply.send(crate::protocol::Response::Ok {
                             message: format!("opened tab {next} at {target}"),
                         });
@@ -3446,6 +3464,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                                         urls[i] = settings_url.to_string();
                                         titles[i] = "Settings".into();
                                         closed[i] = false;
+                                        agent_origin[i] = false;
                                         i
                                     } else {
                                         match build_tab(
@@ -3460,6 +3479,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                                                 titles.push("Settings".into());
                                                 urls.push(settings_url.to_string());
                                                 closed.push(false);
+                                                agent_origin.push(false);
                                                 i
                                             }
                                             Err(e) => {
@@ -3476,7 +3496,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                                 &toolbar, &tabs, &tab_strip, origin, scale));
                             active = activate_tab(next, &tabs, &toolbar, &urls);
                             layout_cache.dirty = true;
-                            refresh_tabs(&tab_strip, &titles, &urls, active, &closed);
+                            refresh_tabs(&tab_strip, &titles, &urls, active, &closed, &agent_origin);
                         }
                         "settings_save" => {
                             let raw = value.unwrap_or_default();
@@ -3563,7 +3583,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                                 Url::parse(&url).ok().and_then(|u| u.host_str().map(|h| h.to_string()))
                                     .unwrap_or_else(|| url.clone())
                             };
-                            refresh_tabs(&tab_strip, &titles, &urls, active, &closed);
+                            refresh_tabs(&tab_strip, &titles, &urls, active, &closed, &agent_origin);
                         }
                         if tab == active && !is_blank_load {
                             if let Ok(js) = serde_json::to_string(&url) {
@@ -3586,7 +3606,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                         if let Some(i) = index.filter(|i| *i < tabs.len() && !closed[*i]) {
                             active = activate_tab(i, &tabs, &toolbar, &urls);
                             layout_cache.dirty = true;
-                            refresh_tabs(&tab_strip, &titles, &urls, active, &closed);
+                            refresh_tabs(&tab_strip, &titles, &urls, active, &closed, &agent_origin);
                         }
                     }
                     "close" => {
@@ -3607,7 +3627,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                             }
                             layout_cache.dirty = true;
-                            refresh_tabs(&tab_strip, &titles, &urls, active, &closed);
+                            refresh_tabs(&tab_strip, &titles, &urls, active, &closed, &agent_origin);
                         }
                     }
                     "reopen" => {
@@ -3618,7 +3638,30 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                             titles[i] = "New Tab".into();
                             active = activate_tab(i, &tabs, &toolbar, &urls);
                             layout_cache.dirty = true;
-                            refresh_tabs(&tab_strip, &titles, &urls, active, &closed);
+                            refresh_tabs(&tab_strip, &titles, &urls, active, &closed, &agent_origin);
+                        }
+                    }
+                    "close_agent_tabs" => {
+                        let targets = agent_close_indices(&closed, &agent_origin);
+                        if !targets.is_empty() {
+                            for &i in &targets {
+                                closed[i] = true;
+                                tabs[i].set_visible(false).ok();
+                                tabs[i].load_url("about:blank").ok();
+                            }
+                            if closed[active] {
+                                let preferred = closed
+                                    .iter()
+                                    .enumerate()
+                                    .find(|(i, c)| !**c && !agent_origin.get(*i).copied().unwrap_or(false))
+                                    .map(|(i, _)| i)
+                                    .or_else(|| closed.iter().position(|c| !c));
+                                if let Some(next) = preferred {
+                                    active = activate_tab(next, &tabs, &toolbar, &urls);
+                                }
+                            }
+                            layout_cache.dirty = true;
+                            refresh_tabs(&tab_strip, &titles, &urls, active, &closed, &agent_origin);
                         }
                     }
                     "newtab" => {
@@ -3627,6 +3670,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                             urls[i] = newtab_url.to_string();
                             titles[i] = "New Tab".into();
                             closed[i] = false;
+                            agent_origin[i] = false;
                             i
                         } else {
                             // Never overwrite an already-open tab.
@@ -3642,6 +3686,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                                     titles.push("New Tab".into());
                                     urls.push(newtab_url.to_string());
                                     closed.push(false);
+                                    agent_origin.push(false);
                                     i
                                 }
                                 Err(e) => {
@@ -3655,7 +3700,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                             &toolbar, &tabs, &tab_strip, origin, scale));
                         active = activate_tab(next, &tabs, &toolbar, &urls);
                         layout_cache.dirty = true;
-                        refresh_tabs(&tab_strip, &titles, &urls, active, &closed);
+                        refresh_tabs(&tab_strip, &titles, &urls, active, &closed, &agent_origin);
                     }
                     _ => {}
                 },
@@ -4011,7 +4056,7 @@ pub fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                     }));
                 }
                 crate::ipc::UserEvent::TabsReady => {
-                    refresh_tabs(&tab_strip, &titles, &urls, active, &closed);
+                    refresh_tabs(&tab_strip, &titles, &urls, active, &closed, &agent_origin);
                 }
                 crate::ipc::UserEvent::SetDock { mode } => {
                     dock = if mode == "toggle" {
@@ -4405,6 +4450,28 @@ mod tests {
         assert_eq!(txt["text"], "hello");
         assert!(txt.get("image_data").is_none());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn agent_close_indices_never_closes_last_open_tab() {
+        // Mixed: only open agent tabs, user tabs kept.
+        assert_eq!(
+            super::agent_close_indices(&[false, false, true, false], &[false, true, true, false]),
+            vec![1]
+        );
+        // All open tabs are agent tabs: keep the first one open.
+        assert_eq!(
+            super::agent_close_indices(&[false, false, false], &[true, true, true]),
+            vec![1, 2]
+        );
+        // No agent tabs.
+        assert!(super::agent_close_indices(&[false, false], &[false, false]).is_empty());
+        // Short origin vec: missing entries count as user tabs, so the one
+        // recorded agent tab still closes (a user tab remains open).
+        assert_eq!(
+            super::agent_close_indices(&[false, false], &[true]),
+            vec![0]
+        );
     }
 
     #[test]

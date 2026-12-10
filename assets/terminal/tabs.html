@@ -25,6 +25,10 @@
   .tab .fav { width:15px; height:15px; flex:none; border-radius:3px; }
   .tab .label { flex:1; min-width:0; overflow:hidden; white-space:nowrap;
                 text-overflow:ellipsis; }
+  .tab .dot { width:7px; height:7px; border-radius:50%; background:#0a84ff; flex:none; }
+  .bulk { width:100%; text-align:left; background:transparent; color:var(--text);
+          border:0; padding:7px 8px; font-size:12px; cursor:pointer; font-family:inherit; }
+  .bulk:hover { background:var(--surface-hover); }
   .tab .x { flex:none; width:18px; height:18px; padding:0; font-size:13px;
             border:0; border-radius:var(--radius-sm); background:transparent; color:var(--muted); }
   .tab .x:hover { background:var(--line-strong); color:var(--text); }
@@ -78,9 +82,10 @@
     var d = tabData[i];
     var b = document.createElement('button');
     b.className = 'tab' + (i === activeIndex ? ' active' : '') + (d.closed ? ' closed' : '');
-    b.setAttribute('aria-label', d.closed
-      ? 'Reopen closed tab: ' + (d.title || ('Tab ' + (i + 1)))
-      : 'Tab ' + (i + 1) + ': ' + d.title);
+    var tabName = d.title || ('Tab ' + (i + 1));
+    b.setAttribute('aria-label', (d.closed
+      ? 'Reopen closed tab: ' + tabName
+      : 'Tab ' + (i + 1) + ': ' + tabName) + (d.agent ? ' (agent tab)' : ''));
     var img = document.createElement('img');
     img.className = 'fav';
     img.src = favicon(d.url);
@@ -89,7 +94,14 @@
     var label = document.createElement('span');
     label.className = 'label';
     label.textContent = (d.closed ? '↺ ' : '') + (d.title || ('Tab ' + (i + 1)));
-    b.appendChild(img); b.appendChild(label);
+    b.appendChild(img);
+    if (d.agent) {
+      var dot = document.createElement('span');
+      dot.className = 'dot';
+      dot.setAttribute('aria-hidden', 'true');
+      b.appendChild(dot);
+    }
+    b.appendChild(label);
     if (!small) {
       var x = document.createElement('span');
       x.className = 'x';
@@ -117,7 +129,16 @@
       used += w + 4;
       list.appendChild(tabButton(i, false));
     }
-    overflow.style.display = (hidden.length || closed.length) ? 'flex' : 'none';
+    var agentOpen = tabData.some(function (d) { return d.agent && !d.closed; });
+    overflow.style.display = (hidden.length || closed.length || agentOpen) ? 'flex' : 'none';
+    if (agentOpen) {
+      var bulk = document.createElement('button');
+      bulk.className = 'bulk';
+      bulk.type = 'button';
+      bulk.textContent = 'Close agent tabs';
+      bulk.addEventListener('click', function (e) { e.stopPropagation(); send('close_agent_tabs', -1); });
+      menu.appendChild(bulk);
+    }
     if (hidden.length) {
       hidden.forEach(function (i) { menu.appendChild(tabButton(i, true)); });
     }
@@ -132,10 +153,10 @@
     }
   }
 
-  window.__setTabs = function (titles, urls, active, closed) {
+  window.__setTabs = function (titles, urls, active, closed, origins) {
     activeIndex = active;
     tabData = titles.map(function (t, i) {
-      return { title: t, url: urls[i] || '', closed: !!closed[i] };
+      return { title: t, url: urls[i] || '', closed: !!closed[i], agent: !!(origins && origins[i]) };
     });
     fit();
   };
